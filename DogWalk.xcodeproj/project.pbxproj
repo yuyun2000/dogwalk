@@ -450,10 +450,10 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "带狗去";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "读取 Apple 健康（HealthKit）中的步行与本应用记录的体能训练、GPS 路线与心率数据，用于在本地整理遛狗历史。";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "按你的设置将「带狗去」记录的遛狗训练（默认「其他体能训练」以保护有氧适能，或户外步行）与路线保存到 Apple 健康（HealthKit）。";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "按你的设置将遛狗训练、步行距离与路线保存到 Apple 健康，方便回看运动记录。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "在锁屏或切换其他应用时持续记录遛狗 GPS 轨迹，避免路线中断。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "记录你带狗狗散步的 GPS 路线、常去地点、旅行足迹与出行天气参考。";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "让你从相册挑选狗狗头像、沿途随手拍与旅行日记照片，仅在本机降采样保存用于展示，不上传云端。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "选取狗狗头像、遛狗或旅行照片。照片会在本机压缩，启用 iCloud 同步后会同步到你的 iCloud 私有空间。";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -491,10 +491,10 @@
 				INFOPLIST_KEY_CFBundleDisplayName = "带狗去";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
 				INFOPLIST_KEY_NSHealthShareUsageDescription = "读取 Apple 健康（HealthKit）中的步行与本应用记录的体能训练、GPS 路线与心率数据，用于在本地整理遛狗历史。";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "按你的设置将「带狗去」记录的遛狗训练（默认「其他体能训练」以保护有氧适能，或户外步行）与路线保存到 Apple 健康（HealthKit）。";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "按你的设置将遛狗训练、步行距离与路线保存到 Apple 健康，方便回看运动记录。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "在锁屏或切换其他应用时持续记录遛狗 GPS 轨迹，避免路线中断。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "记录你带狗狗散步的 GPS 路线、常去地点、旅行足迹与出行天气参考。";
-				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "让你从相册挑选狗狗头像、沿途随手拍与旅行日记照片，仅在本机降采样保存用于展示，不上传云端。";
+				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "选取狗狗头像、遛狗或旅行照片。照片会在本机压缩，启用 iCloud 同步后会同步到你的 iCloud 私有空间。";
 				INFOPLIST_KEY_NSSupportsLiveActivities = YES;
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

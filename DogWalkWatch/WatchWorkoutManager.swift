@@ -164,7 +164,7 @@ final class WatchWorkoutManager: NSObject {
 
     func requestPermissions() async {
         locationManager.requestWhenInUseAuthorization()
-        guard HKHealthStore.isHealthDataAvailable() else { return }
+        guard workoutWriteMode != .localOnly, HKHealthStore.isHealthDataAvailable() else { return }
         let share: Set<HKSampleType> = [
             HKObjectType.workoutType(),
             HKSeriesType.workoutRoute(),

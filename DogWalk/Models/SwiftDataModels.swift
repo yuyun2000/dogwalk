@@ -1103,16 +1103,29 @@ enum DogWalkModelContainer {
     static let shared: ModelContainer = makeShared()
 
     private static func excludeFromBackup(_ storeURL: URL) {
+        // SwiftData 可将较大的健康路线写到同级 .<库名>_SUPPORT/_EXTERNAL_DATA。
+        // 首次保存前标记健康库自己的目录，让新建文件继承，保留原库和已有路线的位置。
+        let supportURL = storeURL.deletingLastPathComponent()
+            .appendingPathComponent(".\(storeURL.deletingPathExtension().lastPathComponent)_SUPPORT", isDirectory: true)
         let candidates = [
             storeURL,
             URL(fileURLWithPath: storeURL.path + "-wal"),
-            URL(fileURLWithPath: storeURL.path + "-shm")
+            URL(fileURLWithPath: storeURL.path + "-shm"),
+            supportURL
         ]
-        for fileURL in candidates where FileManager.default.fileExists(atPath: fileURL.path) {
-            var mutableURL = fileURL
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try? mutableURL.setResourceValues(values)
+        for var fileURL in candidates {
+            do {
+                if fileURL == supportURL {
+                    try FileManager.default.createDirectory(at: supportURL, withIntermediateDirectories: true)
+                } else if !FileManager.default.fileExists(atPath: fileURL.path) {
+                    continue
+                }
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try fileURL.setResourceValues(values)
+            } catch {
+                PersistenceHelper.logger.error("无法设置本机健康库的备份排除标记。")
+            }
         }
     }
 

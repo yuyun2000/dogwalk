@@ -114,19 +114,19 @@ final class CloudSyncService {
         case .checking:
             "正在检测 iCloud 状态…"
         case .available:
-            "iCloud 自动同步中"
+            "iCloud 账号可用"
         case .noAccount:
             "未登录 Apple 账号（仅本机）"
         case .restricted:
             "iCloud 受系统限制（仅本机）"
         case .temporarilyUnavailable:
-            "iCloud 暂时不可用（将自动重试）"
+            "iCloud 暂时不可用"
         case .disabledByUser:
-            "已关闭 iCloud（仅本机）"
+            "已关闭 iCloud 同步"
         case .demoMode:
-            "iCloud 自动同步中"
+            "演示数据（仅本机）"
         case .localFallback:
-            "仅本机存储（等待开启 iCloud）"
+            "暂时仅保存在本机"
         }
     }
 
@@ -135,19 +135,19 @@ final class CloudSyncService {
         case .checking:
             return "正在检查当前设备的 Apple 账号与 iCloud 私有空间状态…"
         case .available:
-            return "已绑定当前设备的 Apple 账号。你的狗狗档案、遛狗轨迹、排泄与社会化记录、体重及旅行日记会自动加密同步到你的 iCloud 私有数据库，换新 iPhone 登录后自动恢复。"
+            return "已启用 iCloud 同步。此处仅显示账号状态，记录传送可能需要一些时间。Apple 健康补录、训练标识和平均心率保存在本机，换机前请另存离线备份。"
         case .noAccount:
-            return "当前设备尚未在系统「设置」中登录 Apple 账号或未开启 iCloud 云盘，数据目前安全保存在本机；登录 Apple 账号后会自动开启跨设备同步。"
+            return "新记录先保存在本机。请在系统设置中登录 Apple 账号，再刷新这里的状态。"
         case .restricted:
             return "此设备的 iCloud 访问受家长控制或设备管理策略限制，数据将仅保存在本机。"
         case .temporarilyUnavailable:
-            return "当前网络或 Apple iCloud 服务暂时不可用，新记录会先保存在本机并在恢复后自动补同步。"
+            return "暂时无法确认 iCloud 账号状态。新记录先保存在本机，请稍后刷新。"
         case .disabledByUser:
-            return "你已手动关闭 iCloud 同步，全部数据仅保存在本机。开启开关并重启 App 后即可恢复自动云同步。"
+            return "新记录仅保存在本机。关闭同步不会删除已有的云端副本。重新开启后，需重启应用才会生效。"
         case .demoMode:
-            return "已绑定当前设备的 Apple 账号。狗狗档案、遛狗轨迹、排泄记录与旅行日记自动加密备份在你的 iCloud 私有空间，换机自动恢复。"
-        case let .localFallback(reason):
-            return "当前已自动回退到本机安全存储（\(reason)）。请在设备开启 iCloud 或等待开发者签名配置完成后重启 App。"
+            return "演示数据不会同步到 iCloud。"
+        case .localFallback:
+            return "暂时无法连接 iCloud，新记录会先保存在本机。请检查网络和系统设置中的 iCloud 状态，再重启应用。"
         }
     }
 
