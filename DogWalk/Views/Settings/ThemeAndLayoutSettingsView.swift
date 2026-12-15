@@ -21,40 +21,12 @@ struct ThemeAndLayoutSettingsView: View {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
     }
 
-    /// 排除 `updatedAt` 的结构签名，用于去重同步 Watch 与 Agent 目录。
-    private var layoutChangeKey: String {
-        let layout = settings.uiLayout
-        let mods = layout.phoneHomeModules.map { "\($0.id):\($0.enabled):\($0.columnSpan ?? 2)" }.joined(separator: ",")
-        let btns = layout.watchLayout.quickButtons.map(\.rawValue).joined(separator: ",")
-        let metrics = layout.watchLayout.primaryMetrics.map(\.rawValue).joined(separator: ",")
-        let socials = layout.watchLayout.quickSocialTitles.joined(separator: ",")
-        let tokensKey = [
-            layout.themeTokens?.customThemeName ?? "",
-            layout.themeTokens?.appearance?.rawValue ?? "",
-            layout.themeTokens?.surfaceStyle?.rawValue ?? "",
-            layout.themeTokens?.typography?.rawValue ?? "",
-            layout.themeTokens?.density?.rawValue ?? "",
-            "\(layout.themeTokens?.cardCornerRadius ?? -1)"
-        ].joined(separator: ":")
-        let tabsKey = layout.effectiveNavigationTabs.map { "\($0.kind.rawValue):\($0.enabled):\($0.customTitle ?? "")" }.joined(separator: ",")
-        let customCardsKey = (layout.customCards ?? []).map(\.id).joined(separator: ",")
-        return [
-            layout.theme.rawValue,
-            layout.customAccentHex ?? "",
-            layout.cornerStyle.rawValue,
-            layout.customGreeting ?? "",
-            layout.agentBriefing?.title ?? "",
-            layout.agentBriefing?.message ?? "",
-            mods,
-            tokensKey,
-            tabsKey,
-            customCardsKey,
-            "\(layout.watchLayout.defaultActivePage)",
-            btns,
-            metrics,
-            layout.watchLayout.idleTipText ?? "",
-            socials
-        ].joined(separator: "|")
+    /// Observe the whole layout, including palette-only changes. Stamping a
+    /// successful edit must not trigger another Watch or folder sync.
+    private var layoutChangeKey: AgentUILayoutSpec {
+        var layout = settings.uiLayout
+        layout.updatedAt = .distantPast
+        return layout
     }
 
     private var surfaceStyleBinding: Binding<AgentSurfaceStyle> {
@@ -172,9 +144,7 @@ struct ThemeAndLayoutSettingsView: View {
 
                 if settings.previousUILayout != nil {
                     Button {
-                        if settings.revertToPreviousUILayout() {
-                            commitLayoutChange()
-                        }
+                        settings.revertToPreviousUILayout()
                     } label: {
                         Label("撤销上次主题或布局修改", systemImage: "arrow.uturn.backward.circle")
                     }

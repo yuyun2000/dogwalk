@@ -1,5 +1,4 @@
 import DogWalkCore
-import SwiftData
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
@@ -8,9 +7,7 @@ import UniformTypeIdentifiers
 struct AgentLayoutImportSheet: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.modelContext) private var context
     @Environment(AppSettingsStore.self) private var settings
-    @Environment(WalkSessionManager.self) private var session
 
     @State private var rawText: String = ""
     @State private var parsedResult: ParsedAgentLayoutResult?
@@ -137,9 +134,9 @@ struct AgentLayoutImportSheet: View {
                 }
             }
             .task(id: rawText) {
-                guard !rawText.isEmpty, parsedResult == nil else { return }
+                guard !rawText.isEmpty, parsedResult == nil, parseError == nil else { return }
                 do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, parseError == nil else { return }
                 runParse()
             }
         }
@@ -266,8 +263,6 @@ struct AgentLayoutImportSheet: View {
             .foregroundStyle(palette.secondaryText)
             Button {
                 settings.applyAgentLayout(result.layout, designer: result.designerName)
-                session.syncDogsCatalogToWatch()
-                AgentExportService.shared.scheduleSync(context: context, settings: settings)
                 dismiss()
             } label: {
                 Label("应用此主题", systemImage: "sparkles")
