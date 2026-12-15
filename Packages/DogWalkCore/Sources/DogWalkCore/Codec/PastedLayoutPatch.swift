@@ -25,6 +25,19 @@ enum PastedLayoutPatch {
         }
         try expandShortTheme(&input, base: base)
         try expandFlatFields(&input)
+        // 部分模型会将 compactMetrics 误解为指标列表。手表只支持整页统一紧凑显示。
+        if var watch = input["watchLayout"] as? Object, let metrics = watch["compactMetrics"] as? [String] {
+            for (index, metric) in metrics.enumerated() {
+                _ = try choice(metric, WatchMetricKind.self, "watchLayout.compactMetrics[\(index)]")
+            }
+            watch["compactMetrics"] = !metrics.isEmpty
+            input["watchLayout"] = watch
+            let message = metrics.isEmpty ? "手表指标使用常规间距。" : "手表指标统一紧凑显示，保留原有或指定的指标。"
+            note = [note, message].compactMap { $0 }.joined(separator: "\n")
+        }
+        let shortModules = input["modules"] != nil
+        let shortTabs = input["tabs"] != nil
+        try expandShortLayout(&input)
         guard !input.isEmpty else { throw Problem.unsupportedPayload }
         if var briefing = input["agentBriefing"] as? Object {
             // 旧提示词只要求 title / message / badge，缺失的审计信息由本机补齐。
@@ -42,6 +55,8 @@ enum PastedLayoutPatch {
         merged["schemaVersion"] = "2.0"
         let payload = try JSONSerialization.data(withJSONObject: merged)
         var decoded = try DogWalkJSON.makeDecoder().decode(AgentUILayoutSpec.self, from: payload)
+        try decoded.preparePastedLayout(mergingOnto: base, changed: Set(patch.keys),
+                                       shortModules: shortModules, shortTabs: shortTabs)
         decoded.designedBy = designer
         decoded.updatedAt = .now
         return ParsedAgentLayoutResult(
@@ -100,6 +115,42 @@ enum PastedLayoutPatch {
             }
             if !group.isEmpty { input[name] = group }
         }
+    }
+
+    /// 别名仅在手动导入时展开。没有给出的配置不进入补丁，不影响其他页面或手表。
+    private static func expandShortLayout(_ input: inout Object) throws {
+        for (source, target) in [("modules", "phoneHomeModules"), ("tabs", "navigationTabs")] {
+            guard let value = input.removeValue(forKey: source) else { continue }
+            guard let entries = value as? [Any] else { throw Problem.invalidJSON("\(source) 应为数组 [ ]。") }
+            let alias = source == "modules"
+                ? ["title": "customTitle", "style": "styleVariant", "span": "columnSpan",
+                   "hide": "hiddenElements", "limit": "maxItems", "card": "customCardID"]
+                : ["title": "customTitle", "icon": "customSymbol"]
+            let expanded: [Object] = try entries.enumerated().map { index, entry in
+                if let kind = entry as? String { return ["kind": kind] }
+                var dict = try fields(entry, at: "\(source)[\(index)]")
+                for (short, key) in alias {
+                    if let field = dict.removeValue(forKey: short) {
+                        try insert(field, key: key, into: &dict)
+                    }
+                }
+                if source == "modules", dict["customCardID"] != nil, dict["kind"] == nil {
+                    dict["kind"] = "customCard"
+                }
+                return dict
+            }
+            try insert(expanded, key: target, into: &input)
+        }
+        if let cards = input.removeValue(forKey: "cards") {
+            try insert(cards, key: "customCards", into: &input)
+        }
+        var chrome = try fields(input["phoneChrome"] ?? Object(), at: "phoneChrome")
+        for (short, key) in [("toolbar", "toolbarActions"), ("actions", "quickActionButtons"), ("homeTitle", "homeTitle")] {
+            if let value = input.removeValue(forKey: short) {
+                try insert(value, key: key, into: &chrome)
+            }
+        }
+        if !chrome.isEmpty { input["phoneChrome"] = chrome }
     }
 
     private static let colorKeys = [
@@ -194,9 +245,9 @@ enum PastedLayoutPatch {
         "buttonLabels": Set(WatchQuickButtonKind.allCases.map(\.rawValue)),
         "agentBriefing": ["title", "message", "badge", "updatedBy", "updatedAt"],
         "phoneChrome": ["homeTitle", "toolbarActions", "quickActionButtons"],
-        "quickActionButtons": ["id", "action", "title", "icon", "tintHex", "prominent"],
+        "quickActionButtons": ["id", "action", "title", "icon", "tintHex", "prominent", "shape"],
         "navigationTabs": ["kind", "enabled", "customTitle", "customSymbol"],
-        "phoneHomeModules": ["kind", "enabled", "customTitle", "styleVariant", "columnSpan", "hiddenElements", "maxItems", "customCardID"],
+        "phoneHomeModules": ["kind", "enabled", "customTitle", "styleVariant", "columnSpan", "hiddenElements", "maxItems", "customCardID", "shape"],
         "customCards": ["id", "template", "title", "subtitle", "badge", "icon", "accentHex", "backgroundHex", "progressValue", "items"],
         "items": ["id", "label", "value", "icon", "done", "action", "tintHex"]
     ]
@@ -221,6 +272,8 @@ enum PastedLayoutPatch {
                     let entry: Any
                     if let kind = item as? String, key == "navigationTabs" || key == "phoneHomeModules" {
                         entry = ["kind": kind]
+                    } else if let action = item as? String, key == "quickActionButtons" {
+                        entry = ["action": action]
                     } else {
                         entry = item
                     }
@@ -245,6 +298,8 @@ enum PastedLayoutPatch {
             case "surfaceStyle": newValue = try choice(rawValue, AgentSurfaceStyle.self, field)
             case "typography": newValue = try choice(rawValue, AgentTypographyStyle.self, field)
             case "action": newValue = try choice(rawValue, AgentAppActionKind.self, field)
+            case "shape": newValue = try choice(rawValue, PhoneHomeModuleShape.self, field)
+            case "styleVariant": newValue = try choice(rawValue, ModuleStyle.self, field)
             case "template": newValue = try choice(rawValue, AgentCustomCardTemplate.self, field)
             case "kind" where group == "phoneHomeModules":
                 newValue = try choice(rawValue, PhoneHomeModuleKind.self, field)
@@ -277,6 +332,9 @@ enum PastedLayoutPatch {
         if group == "navigationTabs" || group == "phoneHomeModules", output["enabled"] == nil {
             output["enabled"] = true
         }
+        if group == "quickActionButtons", output["prominent"] == nil, output["action"] as? String == "startWalk" {
+            output["prominent"] = true
+        }
         // 以下几类在旧解码器中会被 try? 忽略，提前从原始字段报告错误。
         switch group {
         case "phoneHomeModules": try check(output, PhoneHomeModuleConfig.self, path)
@@ -286,6 +344,10 @@ enum PastedLayoutPatch {
         default: break
         }
         return output
+    }
+
+    private enum ModuleStyle: String, CaseIterable {
+        case standard, compact, minimal, hero
     }
 
     private static func choice<T>(_ value: Any, _ type: T.Type, _ path: String) throws -> String
@@ -315,6 +377,99 @@ enum PastedLayoutPatch {
             throw Problem.invalidJSON("\(path) 缺少 \(key.stringValue)，请补上该字段。")
         } catch {
             throw Problem.invalidJSON("请检查 \(path) 中字段的类型。")
+        }
+    }
+}
+
+private extension AgentUILayoutSpec {
+    /// 只检查本次粘贴的内容，保留旧版本已经保存的样式和数据。
+    mutating func preparePastedLayout(mergingOnto base: Self, changed: Set<String>,
+                                      shortModules: Bool, shortTabs: Bool) throws {
+        typealias Problem = AgentLayoutParseError
+        let cards = customCards ?? []
+        let cardIDs = Set(cards.map(\.id))
+        if changed.contains("customCards") {
+            guard cards.count <= 8, cards.allSatisfy({ $0.items.count <= 8 }) else {
+                throw Problem.invalidJSON("customCards 最多 8 张卡片，每张最多 8 项。")
+            }
+            guard cards.count == cardIDs.count, cardIDs.allSatisfy({
+                $0.count <= 40 && $0 == $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            }) else {
+                throw Problem.invalidJSON("customCards 的 id 必须唯一，首尾不要留空格，长度不超过 40 个字符。")
+            }
+        }
+        if changed.contains("phoneHomeModules") {
+            var included = Set<String>()
+            for (index, module) in phoneHomeModules.enumerated() {
+                let path = "\(shortModules ? "modules" : "phoneHomeModules")[\(index)]"
+                guard included.insert(module.id).inserted else {
+                    throw Problem.invalidJSON("\(path) 模块重复，请只保留一项。")
+                }
+                if module.kind == .customCard {
+                    guard let id = module.customCardID, cardIDs.contains(id) else {
+                        throw Problem.invalidJSON("\(path) 的 customCardID 必须对应已有卡片的 id。")
+                    }
+                } else if module.customCardID != nil {
+                    throw Problem.invalidJSON("\(path) 仅 customCard 类型可以引用卡片。")
+                }
+                if let span = module.columnSpan, span != 1 && span != 2 {
+                    throw Problem.invalidJSON("\(path) 列宽只能为 1（半宽）或 2（全宽）。")
+                }
+                if let limit = module.maxItems, !(1...100).contains(limit) {
+                    throw Problem.invalidJSON("\(path) 的显示条数须为 1 到 100 的整数。")
+                }
+                if let hidden = module.hiddenElements?.first(where: { !module.kind.allowedHiddenElements.contains($0) }) {
+                    throw Problem.invalidJSON("\(path) 不支持隐藏 \(hidden.prefix(60))，请对照该模块的字段列表。")
+                }
+            }
+            if shortModules {
+                // 简版指定可见项。未列出的模块保留在设置中，可重新开启，包含尚未挂载的新卡片。
+                let cardModules = cards.map { PhoneHomeModuleConfig(kind: .customCard, customCardID: $0.id) }
+                for var prior in base.phoneHomeModules + Self.defaultPhoneModules + cardModules
+                    where included.insert(prior.id).inserted {
+                    prior.enabled = prior.kind == .quickActions
+                    if prior.enabled { phoneHomeModules.insert(prior, at: 0) }
+                    else { phoneHomeModules.append(prior) }
+                }
+            }
+        }
+        if changed.contains("navigationTabs"), var tabs = navigationTabs {
+            var included = Set(tabs.map(\.kind))
+            guard included.count == tabs.count else { throw Problem.invalidJSON("底部标签页不能重复。") }
+            if shortTabs {
+                for var prior in base.effectiveNavigationTabs + Self.defaultTabs where included.insert(prior.kind).inserted {
+                    prior.enabled = prior.kind == .walks || prior.kind == .settings
+                    if prior.kind == .walks { tabs.insert(prior, at: 0) }
+                    else { tabs.append(prior) }
+                }
+                navigationTabs = tabs
+            }
+        }
+        if changed.contains("phoneChrome") {
+            let actions = phoneChrome?.quickActionButtons ?? []
+            let toolbar = phoneChrome?.toolbarActions ?? []
+            guard actions.count <= 6, actions.count < 6 || actions.contains(where: { $0.action == .startWalk }) else {
+                throw Problem.invalidJSON("首页快捷操作最多 6 个，需为 startWalk 留一个位置。")
+            }
+            guard Set(actions.map(\.id)).count == actions.count else {
+                throw Problem.invalidJSON("首页快捷操作重复，请去掉重复项或指定不同的 id。")
+            }
+            guard toolbar.count <= 4, Set(toolbar).count == toolbar.count else {
+                throw Problem.invalidJSON("顶部工具栏最多 4 个动作，且不能重复。")
+            }
+        }
+    }
+}
+
+private extension PhoneHomeModuleKind {
+    var allowedHiddenElements: Set<String> {
+        switch self {
+        case .greetingHeader: ["headline", "subtitle", "themeBadge"]
+        case .weatherPawTip: ["detail"]
+        case .todayProgressHero: ["ringGauge", "avatar", "ageBadge", "walkCount", "watchBadge", "pottyPills"]
+        case .quickActions: ["startWalk", "pee", "poop"]
+        case .recentWalks: ["walkerName", "photoIcon", "sourceBadge", "pottyCounts"]
+        default: []
         }
     }
 }

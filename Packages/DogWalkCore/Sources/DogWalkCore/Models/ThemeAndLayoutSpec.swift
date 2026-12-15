@@ -425,6 +425,7 @@ public struct AgentQuickActionButtonSpec: Codable, Hashable, Identifiable, Senda
     public var icon: String?
     public var tintHex: String?
     public var prominent: Bool
+    public var shape: PhoneHomeModuleShape?
 
     public init(
         id: String = UUID().uuidString,
@@ -432,7 +433,8 @@ public struct AgentQuickActionButtonSpec: Codable, Hashable, Identifiable, Senda
         title: String? = nil,
         icon: String? = nil,
         tintHex: String? = nil,
-        prominent: Bool = false
+        prominent: Bool = false,
+        shape: PhoneHomeModuleShape? = nil
     ) {
         self.id = id
         self.action = action
@@ -440,10 +442,11 @@ public struct AgentQuickActionButtonSpec: Codable, Hashable, Identifiable, Senda
         self.icon = icon
         self.tintHex = tintHex
         self.prominent = prominent
+        self.shape = shape
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, action, title, icon, tintHex, prominent
+        case id, action, title, icon, tintHex, prominent, shape
     }
 
     public init(from decoder: Decoder) throws {
@@ -455,6 +458,7 @@ public struct AgentQuickActionButtonSpec: Codable, Hashable, Identifiable, Senda
         self.icon = try c.decodeIfPresent(String.self, forKey: .icon)
         self.tintHex = try c.decodeIfPresent(String.self, forKey: .tintHex)
         self.prominent = try c.decodeIfPresent(Bool.self, forKey: .prominent) ?? false
+        self.shape = try c.decodeIfPresent(String.self, forKey: .shape).flatMap(PhoneHomeModuleShape.init(rawValue:))
     }
 }
 
@@ -628,6 +632,20 @@ public enum PhoneHomeModuleKind: String, Codable, CaseIterable, Sendable, Identi
     }
 }
 
+public enum PhoneHomeModuleShape: String, Codable, CaseIterable, Sendable, Identifiable {
+    case rounded, square, capsule, chamfered
+
+    public var id: String { rawValue }
+    public var displayName: String {
+        switch self {
+        case .rounded: "圆角"
+        case .square: "直角"
+        case .capsule: "胶囊"
+        case .chamfered: "切角"
+        }
+    }
+}
+
 public struct PhoneHomeModuleConfig: Codable, Hashable, Identifiable, Sendable {
     public var id: String {
         kind == .customCard ? "custom:\(customCardID ?? "")" : kind.rawValue
@@ -635,7 +653,7 @@ public struct PhoneHomeModuleConfig: Codable, Hashable, Identifiable, Sendable {
     public var kind: PhoneHomeModuleKind
     public var enabled: Bool
     public var customTitle: String?
-    /// 可选布局风格变体（例如 `"compact"` / `"standard"` / `"minimal"`）。
+    /// 保留旧版样式字符串，手动导入仅接受 standard / compact / hero / minimal。
     public var styleVariant: String?
     /// 栅格列宽：`1` 表示半宽（相邻两个 `columnSpan == 1` 的模块自动横向双列并排），`2` 或 `nil` 表示全宽。
     public var columnSpan: Int?
@@ -645,6 +663,8 @@ public struct PhoneHomeModuleConfig: Codable, Hashable, Identifiable, Sendable {
     public var maxItems: Int?
     /// 当 `kind == .customCard` 时指向 `AgentUILayoutSpec.customCards` 中对应卡片的 `id`。
     public var customCardID: String?
+    /// 未指定时沿用主题的卡片外形。
+    public var shape: PhoneHomeModuleShape?
 
     public init(
         kind: PhoneHomeModuleKind,
@@ -654,7 +674,8 @@ public struct PhoneHomeModuleConfig: Codable, Hashable, Identifiable, Sendable {
         columnSpan: Int? = nil,
         hiddenElements: [String]? = nil,
         maxItems: Int? = nil,
-        customCardID: String? = nil
+        customCardID: String? = nil,
+        shape: PhoneHomeModuleShape? = nil
     ) {
         self.kind = kind
         self.enabled = enabled
@@ -664,10 +685,25 @@ public struct PhoneHomeModuleConfig: Codable, Hashable, Identifiable, Sendable {
         self.hiddenElements = hiddenElements
         self.maxItems = maxItems
         self.customCardID = customCardID
+        self.shape = shape
     }
 
     public func isElementHidden(_ name: String) -> Bool {
         hiddenElements?.contains(name) == true
+    }
+
+    /// 首页与导入预览共用。先由调用者按数据可用性筛选，再将相邻的两个半宽模块放在同一行。
+    public static func packedRows(_ modules: [Self], allowsTwoColumns: Bool = true) -> [[Self]] {
+        var rows: [[Self]] = []
+        for module in modules where module.enabled {
+            if allowsTwoColumns, module.columnSpan == 1, let prior = rows.last,
+               prior.count == 1, prior.first?.columnSpan == 1 {
+                rows[rows.count - 1].append(module)
+            } else {
+                rows.append([module])
+            }
+        }
+        return rows
     }
 }
 
@@ -949,7 +985,8 @@ public struct AgentUILayoutSpec: Codable, Hashable, Sendable {
                     columnSpan: raw.columnSpan,
                     hiddenElements: raw.hiddenElements,
                     maxItems: raw.maxItems,
-                    customCardID: raw.customCardID
+                    customCardID: raw.customCardID,
+                    shape: raw.shape.flatMap(PhoneHomeModuleShape.init(rawValue:))
                 )
             }
         } else {
@@ -974,6 +1011,7 @@ public struct AgentUILayoutSpec: Codable, Hashable, Sendable {
         let hiddenElements: [String]?
         let maxItems: Int?
         let customCardID: String?
+        let shape: String?
     }
 
     public static let defaultPhoneModules: [PhoneHomeModuleConfig] = [
@@ -1092,6 +1130,10 @@ public struct AgentUILayoutSpec: Codable, Hashable, Sendable {
             if let maxI = item.maxItems {
                 item.maxItems = min(max(maxI, 1), 100)
             }
+            if item.kind == .quickActions {
+                item.enabled = true
+                item.hiddenElements?.removeAll { $0 == "startWalk" }
+            }
             if item.kind == .customCard {
                 guard let cid = item.customCardID, validCustomCardIDs.contains(cid), seenCustomIDs.insert(cid).inserted else {
                     continue
@@ -1111,12 +1153,12 @@ public struct AgentUILayoutSpec: Codable, Hashable, Sendable {
         }
         copy.phoneHomeModules = normalizedModules
 
-        // 5. 底部 Tab 导航编排（去重，且「设置」Tab 永远强制启用作为回滚保险丝）
+        // 5. 底部 Tab 去重，始终可进入遛狗与设置，方便开始记录或撤销布局。
         if let rawTabs = copy.navigationTabs {
             var seenTabs = Set<AppTabKind>()
             var cleanedTabs: [AgentTabConfig] = []
             for var tab in rawTabs where seenTabs.insert(tab.kind).inserted {
-                if tab.kind == .settings { tab.enabled = true }
+                if tab.kind == .settings || tab.kind == .walks { tab.enabled = true }
                 if let ct = tab.customTitle {
                     let t = ct.trimmingCharacters(in: .whitespacesAndNewlines)
                     tab.customTitle = t.isEmpty ? nil : String(t.prefix(12))
@@ -1126,10 +1168,6 @@ public struct AgentUILayoutSpec: Codable, Hashable, Sendable {
             }
             for fallback in Self.defaultTabs where !seenTabs.contains(fallback.kind) {
                 cleanedTabs.append(fallback)
-            }
-            // 至少保留 2 个可见 Tab（含设置）
-            if cleanedTabs.filter(\.enabled).count < 2, let idx = cleanedTabs.firstIndex(where: { $0.kind == .walks }) {
-                cleanedTabs[idx].enabled = true
             }
             copy.navigationTabs = cleanedTabs
         }
@@ -1152,14 +1190,27 @@ public struct AgentUILayoutSpec: Codable, Hashable, Sendable {
                 chrome.toolbarActions = unique.isEmpty ? nil : unique
             }
             if let qa = chrome.quickActionButtons {
-                let cleaned: [AgentQuickActionButtonSpec] = qa.prefix(6).map { btn in
-                    AgentQuickActionButtonSpec(
-                        id: btn.id,
+                var visible = Array(qa.prefix(6))
+                if !visible.isEmpty, !visible.contains(where: { $0.action == .startWalk }) {
+                    // 自定义按钮替换系统快捷区，须为开始/返回正在进行的遛狗保留入口。
+                    let start = qa.first(where: { $0.action == .startWalk }) ??
+                        AgentQuickActionButtonSpec(id: "startWalk", action: .startWalk, prominent: true)
+                    // 保留原按钮顺序，主按钮由首页的突出操作区优先展示。
+                    if visible.count == 6 { visible.removeLast() }
+                    visible.append(start)
+                }
+                var ids = Set<String>()
+                let cleaned: [AgentQuickActionButtonSpec] = visible.prefix(6).map { btn in
+                    var id = btn.id
+                    while !ids.insert(id).inserted { id += "-" }
+                    return AgentQuickActionButtonSpec(
+                        id: id,
                         action: btn.action,
                         title: btn.title.flatMap { let t = $0.trimmingCharacters(in: .whitespacesAndNewlines); return t.isEmpty ? nil : String(t.prefix(20)) },
                         icon: Self.sanitizeSymbolName(btn.icon),
                         tintHex: AgentThemeTokens.normalizeHex(btn.tintHex),
-                        prominent: btn.prominent
+                        prominent: btn.prominent,
+                        shape: btn.shape
                     )
                 }
                 chrome.quickActionButtons = cleaned.isEmpty ? nil : cleaned

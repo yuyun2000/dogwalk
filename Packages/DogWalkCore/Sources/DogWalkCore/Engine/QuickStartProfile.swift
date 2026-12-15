@@ -11,10 +11,13 @@ public extension AgentUILayoutSpec {
     /// Keep explicit layouts and custom AI themes intact, including custom action bars and tokens.
     var supportsSimpleHome: Bool {
         theme == .sunlitMeadow &&
+        cornerStyle == .cozy &&
         themeTokens == nil &&
         customAccentHex == nil &&
         designedBy == nil &&
         phoneHomeModules == Self.defaultPhoneModules &&
+        effectiveNavigationTabs == Self.defaultTabs &&
+        (defaultTab == nil || defaultTab == .walks) &&
         phoneChrome == nil &&
         customGreeting == nil &&
         (customCards ?? []).isEmpty &&
