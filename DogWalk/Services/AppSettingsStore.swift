@@ -290,51 +290,16 @@ final class AppSettingsStore {
         agentPrivacy = p
     }
 
-    /// 一键复制给任意 AI / Agent（ChatGPT / Claude / DeepSeek / 豆包 / 本地 Agent）的自包含设计提示词。
-    /// 无需配置 MCP 服务器，用户复制 AI 回复粘贴回 App 即可自动解析预览并生效。
+    static let themeGuideURL = publicSiteURL.appendingPathComponent("theme.html")
+    static let themeExample = ##"{"name":"海盐薄荷","accent":"#14735F","background":"#EFF8F5","card":"#FFFFFF","text":"#163C32"}"##
+
+    /// 不携带当前布局、用户自定义文案或记录。离线模型也能直接照例返回配色。
     var agentDesignPromptGuide: String {
-        let currentJSON: String = {
-            if let data = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(uiLayout.sanitized()),
-               let text = String(data: data, encoding: .utf8) {
-                return text
-            }
-            return "{}"
-        }()
-        return """
-        请帮我为 iOS + Apple Watch 应用「带狗去（DogWalk）」设计一套全新的界面主题与布局方案（Agent UI DSL v2.0）。
-        你可以直接通过输出一段纯 JSON 来全面接管整个 App 的样式、元素显隐与摆放位置（我会直接复制你的回复粘贴回 App 自动解析生效，无需任何服务器）。
-
-        【你拥有的最高设计权限（全部字段均为可选，未写字段保留原配置）】
-        1. `themeTokens`（完整视觉设计系统）：
-           - `customThemeName`：自定义主题名（如「京都抹茶」「海盐薄荷」「暗夜机能」）
-           - `appearance`：`"system"` | `"light"` | `"dark"`
-           - `surfaceStyle`：`"warmPaper"`（暖纸手账）| `"liquidGlass"`（液态玻璃）| `"softElevated"`（柔和浮雕）| `"outlinedMinimal"`（极简描边）| `"tintedGradient"`（微光渐变）
-           - `typography`：`"rounded"`（圆润）| `"editorialSerif"`（衬线手账）| `"modernSans"`（现代默认）| `"technicalMono"`（仪表等宽）
-           - `density`：`"compact"` | `"comfortable"` | `"spacious"`
-           - `cardCornerRadius`：8 到 32 的数字；`shadowIntensity`：0 到 1.5
-           - `lightPalette` / `darkPalette`：10 色板（均为 `#RRGGBB`）：`canvasHex`, `canvasGradientEndHex`, `cardHex`, `innerChipHex`, `cardBorderHex`, `accentHex`, `secondaryAccentHex`, `primaryTextHex`, `secondaryTextHex`, `onAccentHex`
-        2. `navigationTabs` & `defaultTab`（底部 Tab 栏）：
-           - 数组每项 `{ "kind": "walks"|"footprints"|"dogs"|"settings", "enabled": true/false, "customTitle": "自定义名", "customSymbol": "SF Symbol" }`（`settings` 始终保留防锁死）
-        3. `phoneChrome`（首页顶部与快捷区）：
-           - `homeTitle`（自定义导航标题）、`toolbarActions`（最多 4 个：`startWalk`/`logPee`/`logPoop`/`logWater`/`openStats`/`openThemeSettings`/`openManualWalk`/`openFootprints`/`openDogs`/`openSettings`）
-           - `quickActionButtons`（自定义快捷按钮数组：`{ "action", "title", "icon", "tintHex", "prominent": true/false }`）
-        4. `customCards`（最多 8 张原创首页卡片）：
-           - 每项 `{ "id": "唯一id", "template": "note"|"metrics"|"checklist"|"progress"|"actionLauncher", "title", "subtitle", "badge", "icon", "accentHex", "backgroundHex", "progressValue": 0..1, "items": [{ "label", "value", "icon", "done", "action", "tintHex" }] }`
-        5. `phoneHomeModules`（首页模块顺序、双列并排与子元素隐藏）：
-           - 内置 `kind`：`greetingHeader`, `weatherPawTip`, `agentBriefing`, `todayProgressHero`, `quickActions`, `standalonePotty`, `weeklyOverviewMini`, `dogProfileMini`, `footprintsMini`, `recentWalks`, `customCard`
-           - 每项支持：`enabled`, `customTitle`, `columnSpan`（`1`=半宽，相邻两个自动双列并排；`2`=全宽）, `maxItems`, `customCardID`, `hiddenElements`（如 `todayProgressHero` 可藏 `ringGauge`/`avatar`/`ageBadge`/`walkCount`/`watchBadge`/`pottyPills`；`greetingHeader` 可藏 `themeBadge`/`subtitle`；`recentWalks` 可藏 `walkerName`/`photoIcon`/`sourceBadge`/`pottyCounts`）
-        6. `customGreeting`（首页问候语）& `agentBriefing`（`{ "title", "message", "badge" }`）
-        7. `watchLayout`（Apple Watch 全权编排）：
-           - `accentHex`, `backgroundHex`, `pageOrder`（`controls`/`quickLog`/`status` 顺序）, `defaultActivePage`, `quickButtons`（`pee`/`poop`/`social`/`water`）, `buttonLabels`（自定义短文案）, `primaryMetrics`（`duration`/`distance`/`puppyCap`/`heartRate`）, `idleHeadline`, `idleTipText`, `compactMetrics`
-
-        【我当前生效的 ui_layout.json】
-        ```json
-        \(currentJSON)
-        ```
-
-        【输出要求】
-        - 请先简短说明你的设计思路，然后**务必给出一个完整可解析的 ```json ... ``` 代码块**（只需包含你修改或新增的字段即可，顶层可写 `"designedBy": "你的名字"`）。
-        - 接下来我会告诉你我想要的风格和首页摆放想法：
+        """
+        为「带狗去」设计主题。只输出一个 JSON 对象，不要解释。指南 \(Self.themeGuideURL.absoluteString)
+        无法读网页也可直接按此例换色，保证文字清晰，颜色用 #RRGGBB。
+        \(Self.themeExample)
+        我的风格偏好：
         """
     }
 

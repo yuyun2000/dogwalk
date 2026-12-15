@@ -91,7 +91,7 @@ struct DogsHubView: View {
                 }
                 .padding(16)
             }
-            .background(palette.canvas.ignoresSafeArea())
+            .dogWalkCanvas(palette)
             .navigationTitle("狗狗")
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -427,7 +427,7 @@ struct AllWeightsHistoryView: View {
     }
 
     var body: some View {
-        List {
+        DogWalkList {
             ForEach(dogWeights) { entry in
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
@@ -483,7 +483,7 @@ struct DogEditorSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("照片与基本信息") {
                     HStack(spacing: 14) {
                         Group {
@@ -688,7 +688,7 @@ struct AddWeightSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("记录 \(dog.name) 体重") {
                     DatePicker("日期", selection: $date, displayedComponents: .date)
                     HStack {

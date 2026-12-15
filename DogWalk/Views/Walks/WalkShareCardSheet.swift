@@ -197,7 +197,7 @@ struct WalkShareCardSheet: View {
                 }
                 .padding(16)
             }
-            .background(palette.canvas.ignoresSafeArea())
+            .dogWalkCanvas(palette)
             .navigationTitle("生成分享卡片")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

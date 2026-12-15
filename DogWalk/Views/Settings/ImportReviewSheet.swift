@@ -24,7 +24,7 @@ struct ImportReviewSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 if let progress = importProgress {
                     Section("正在处理（可随时取消）") {
                         VStack(alignment: .leading, spacing: 8) {

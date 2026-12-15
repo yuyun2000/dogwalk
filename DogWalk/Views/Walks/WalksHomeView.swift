@@ -212,7 +212,7 @@ struct WalksHomeView: View {
                     switch target {
                     case "stats":
                         navigateToStats = true
-                    case "themeDesigner":
+                    case "themeDesigner", "themeImport":
                         navigateToTheme = true
                     case "activeWalk":
                         showActiveWalkSheet = true
@@ -504,15 +504,18 @@ struct WalksHomeView: View {
                         Spacer()
                         if let legalURL = weather.attributionLegalURL {
                             Link(destination: legalURL) {
-                                Text(" Weather")
-                                    .font(.caption2.weight(.medium))
-                                    .foregroundStyle(palette.secondaryText.opacity(0.85))
+                                let mark = palette.isDarkCanvas ? weather.attributionMarkLightURL : weather.attributionMarkDarkURL
+                                AsyncImage(url: mark) { phase in
+                                    if let image = phase.image {
+                                        image.resizable().scaledToFit().frame(height: 14)
+                                    } else {
+                                        Text(weather.attributionText)
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(palette.primaryText)
+                                    }
+                                }
                             }
-                            .accessibilityLabel("Apple 天气数据来源")
-                        } else {
-                            Text(" Weather")
-                                .font(.caption2.weight(.medium))
-                                .foregroundStyle(palette.secondaryText.opacity(0.85))
+                            .accessibilityLabel("Apple 天气与其他数据来源")
                         }
                     }
                 }
@@ -1499,7 +1502,7 @@ struct QuickPoopSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("便便性状（1–7 分，可选）") {
                     ForEach(StoolScoreInfo.all, id: \.score) { item in
                         Button {
@@ -1574,7 +1577,7 @@ struct ManualWalkEntrySheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("时间与时长") {
                     DatePicker("开始时间", selection: $startDate)
                     Stepper("时长：\(durationMinutes) 分钟", value: $durationMinutes, in: 1...300)

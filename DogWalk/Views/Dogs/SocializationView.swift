@@ -59,9 +59,8 @@ struct SocializationView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
-            .background(palette.canvas)
 
-            List {
+            DogWalkList(embedded: true) {
                 Section {
                     let stage = ExerciseGoalEngine.socializationStage(birthday: dog.birthday)
                     VStack(alignment: .leading, spacing: 4) {
@@ -167,6 +166,7 @@ struct SocializationView: View {
             }
             .listStyle(.insetGrouped)
         }
+        .dogWalkCanvas(palette)
         .navigationTitle("\(dog.name) 社会化清单")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -232,7 +232,7 @@ struct AddCustomSocialItemSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("自定义社会化接触项") {
                     TextField("例如：扫地机器人 / 地铁站口 / 电梯镜子", text: $title)
                     if isDuplicate {
@@ -340,7 +340,7 @@ struct LogSocialExposureSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("新增接触记录：\(item.title)（\(item.category)）") {
                     Picker("狗狗反应", selection: $reaction) {
                         ForEach(SocialReaction.allCases) { r in

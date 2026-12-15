@@ -15,6 +15,7 @@ struct ThemeAndLayoutSettingsView: View {
     @State private var showPasteImportSheet = false
     @State private var showResetConfirm = false
     @State private var copiedPrompt = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var palette: DogWalkThemePalette {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
@@ -103,8 +104,8 @@ struct ThemeAndLayoutSettingsView: View {
     var body: some View {
         @Bindable var bindSettings = settings
 
-        Form {
-            // 1. 零门槛 AI 定制工作流（复制提示词 → 发给任意 AI → 复制回来一键粘贴解析！）
+        DogWalkForm {
+            // 短提示词不带出当前配置。布局字段可按需从在线指南读取。
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
@@ -127,11 +128,12 @@ struct ThemeAndLayoutSettingsView: View {
                         }
                     }
 
-                    Text("无需配置服务器或 MCP：点左侧复制提示词发给 ChatGPT / Claude / DeepSeek / 豆包 等任意 AI，告诉它你想要的风格与布局，再把回复复制回来点右侧即可实时预览并生效。")
+                    Text("把提示词发给豆包等 AI，末尾加一个风格词，比如「奶茶」。复制整段回复回来，预览满意再应用。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
-                    HStack(spacing: 10) {
+                    let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                    actions {
                         Button {
                             UIPasteboard.general.string = settings.agentDesignPromptGuide
                             copiedPrompt = true
@@ -140,7 +142,7 @@ struct ThemeAndLayoutSettingsView: View {
                                 copiedPrompt = false
                             }
                         } label: {
-                            Label(copiedPrompt ? "已复制提示词" : "① 复制提示词", systemImage: copiedPrompt ? "checkmark.circle.fill" : "doc.on.doc")
+                            Label(copiedPrompt ? "已复制" : "复制提示词", systemImage: copiedPrompt ? "checkmark.circle.fill" : "doc.on.doc")
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
@@ -152,7 +154,7 @@ struct ThemeAndLayoutSettingsView: View {
                         Button {
                             showPasteImportSheet = true
                         } label: {
-                            Label("② 粘贴 AI 方案", systemImage: "doc.on.clipboard.fill")
+                            Label("粘贴并预览", systemImage: "doc.on.clipboard.fill")
                                 .font(.caption.weight(.semibold))
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 10)
@@ -164,17 +166,21 @@ struct ThemeAndLayoutSettingsView: View {
                 }
                 .padding(.vertical, 4)
 
+                Link(destination: AppSettingsStore.themeGuideURL) {
+                    Label("设计指南与示例", systemImage: "book")
+                }
+
                 if settings.previousUILayout != nil {
                     Button {
                         if settings.revertToPreviousUILayout() {
                             commitLayoutChange()
                         }
                     } label: {
-                        Label("撤销上一版界面修改（立即还原）", systemImage: "arrow.uturn.backward.circle")
+                        Label("撤销上次主题或布局修改", systemImage: "arrow.uturn.backward.circle")
                     }
                 }
             } header: {
-                Text("让任意 AI / Agent 为你设计界面")
+                Text("用 AI 设计主题")
             }
 
             // 2. 内置主题画廊与视觉材质
@@ -260,10 +266,15 @@ struct ThemeAndLayoutSettingsView: View {
         .navigationTitle("主题与 AI 界面定制")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showPasteImportSheet) {
-            AgentLayoutImportSheet {
-                // 已在 sheet 内部完成应用与同步
+            AgentLayoutImportSheet()
+        }
+        #if DEBUG
+        .task {
+            if DogWalkModelContainer.isStoreDemoMode, StoreDemoFixtureLoader.requestedScreen == "themeImport" {
+                showPasteImportSheet = true
             }
         }
+        #endif
         .onChange(of: layoutChangeKey) { _, _ in
             commitLayoutChange()
         }
@@ -341,7 +352,7 @@ struct PhoneHomeModulesSettingsView: View {
     var body: some View {
         @Bindable var bindSettings = settings
 
-        Form {
+        DogWalkForm {
             if let cards = settings.uiLayout.customCards, !cards.isEmpty {
                 Section("AI 原创自定义卡片（\(cards.count)）") {
                     ForEach(cards) { card in
@@ -450,7 +461,7 @@ struct NavigationTabsSettingsView: View {
     @Environment(AppSettingsStore.self) private var settings
 
     var body: some View {
-        Form {
+        DogWalkForm {
             Section {
                 ForEach(settings.uiLayout.effectiveNavigationTabs) { tab in
                     HStack {
@@ -498,7 +509,7 @@ struct WatchLayoutSettingsView: View {
     var body: some View {
         @Bindable var bindSettings = settings
 
-        Form {
+        DogWalkForm {
             Section("默认页与主屏指标") {
                 Picker("开遛默认页面", selection: $bindSettings.uiLayout.watchLayout.defaultActivePage) {
                     ForEach(Array(settings.uiLayout.watchLayout.effectivePageOrder.enumerated()), id: \.offset) { idx, page in
@@ -580,25 +591,27 @@ struct WatchQuickSocialPickerView: View {
     @Environment(AppSettingsStore.self) private var settings
 
     var body: some View {
-        List(socialItems) { item in
-            let pinned = settings.uiLayout.watchLayout.quickSocialTitles.contains(item.title)
-            Button {
-                var list = settings.uiLayout.watchLayout.quickSocialTitles
-                if pinned {
-                    if list.count > 1 { list.removeAll { $0 == item.title } }
-                } else {
-                    list.append(item.title)
-                }
-                settings.uiLayout.watchLayout.quickSocialTitles = list
-            } label: {
-                HStack {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.title).foregroundStyle(.primary)
-                        Text(item.category).font(.caption2).foregroundStyle(.secondary)
-                    }
-                    Spacer()
+        DogWalkList {
+            ForEach(socialItems) { item in
+                let pinned = settings.uiLayout.watchLayout.quickSocialTitles.contains(item.title)
+                Button {
+                    var list = settings.uiLayout.watchLayout.quickSocialTitles
                     if pinned {
-                        Image(systemName: "pin.fill").foregroundStyle(Color.accentColor)
+                        if list.count > 1 { list.removeAll { $0 == item.title } }
+                    } else {
+                        list.append(item.title)
+                    }
+                    settings.uiLayout.watchLayout.quickSocialTitles = list
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(item.title).foregroundStyle(.primary)
+                            Text(item.category).font(.caption2).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if pinned {
+                            Image(systemName: "pin.fill").foregroundStyle(Color.accentColor)
+                        }
                     }
                 }
             }

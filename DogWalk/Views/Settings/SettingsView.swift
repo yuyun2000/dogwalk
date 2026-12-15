@@ -22,6 +22,11 @@ struct SettingsView: View {
     @Query(sort: \WalkerEntity.createdAt) private var walkers: [WalkerEntity]
 
     @State private var showPrivacyPolicy = false
+    @Environment(\.colorScheme) private var scheme
+
+    private var palette: DogWalkThemePalette {
+        DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: scheme)
+    }
 
     private var activeReminderCount: Int {
         [
@@ -35,7 +40,7 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            DogWalkList {
                 // 1. 外观与 AI 界面定制
                 Section("外观与 AI 定制") {
                     NavigationLink {
@@ -43,9 +48,9 @@ struct SettingsView: View {
                     } label: {
                         settingsHubRow(
                             icon: "paintpalette.fill",
-                            iconColor: .pink,
+                            iconColor: palette.accent,
                             title: "外观主题与 AI 界面定制",
-                            subtitle: "\(settings.uiLayout.themeTokens?.customThemeName ?? settings.uiLayout.theme.displayName) · 支持复制提示词给任意 AI 定制"
+                            subtitle: "\(settings.uiLayout.themeTokens?.customThemeName ?? settings.uiLayout.theme.displayName) · 预设、AI 配色与布局"
                         )
                     }
                 }
@@ -176,10 +181,11 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
                     .font(.body)
+                    .foregroundStyle(palette.primaryText)
                 Text(subtitle)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(2)
             }
         }
         .padding(.vertical, 2)
@@ -188,7 +194,7 @@ struct SettingsView: View {
     private func settingsIconBadge(systemName: String, color: Color) -> some View {
         Image(systemName: systemName)
             .font(.subheadline.weight(.semibold))
-            .foregroundStyle(.white)
+            .foregroundStyle(color == palette.accent ? palette.onAccent : .white)
             .frame(width: 30, height: 30)
             .background(color.gradient, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
@@ -226,7 +232,7 @@ struct HomeAndRemindersSettingsView: View {
     var body: some View {
         @Bindable var bindSettings = settings
 
-        Form {
+        DogWalkForm {
             Section("常住地（地图标注、到家防忘关与隐私区）") {
                 if let home = settings.homeCoordinate {
                     let displayCenter = home.mapDisplayCoordinate
@@ -387,7 +393,7 @@ struct WatchAndShortcutsSettingsView: View {
     @Environment(WalkSessionManager.self) private var session
 
     var body: some View {
-        List {
+        DogWalkList {
             Section("Apple Watch 连接状态") {
                 LabeledContent("状态") {
                     Text(session.isWatchReachable ? "已连接（实时镜像可用）" : (session.isWatchPaired ? "已配对（支持不带手机独立录）" : "未检测到配对"))
@@ -464,8 +470,8 @@ struct HealthKitSettingsView: View {
     var body: some View {
         @Bindable var bindSettings = settings
 
-        Form {
-            Section("授权与写入策略（护 VO2 Max）") {
+        DogWalkForm {
+            Section("授权与训练类型") {
                 Button {
                     Task {
                         let ok = await health.requestAuthorization()
@@ -543,7 +549,7 @@ struct DataAndWalkersSettingsView: View {
     var body: some View {
         @Bindable var bindSettings = settings
 
-        Form {
+        DogWalkForm {
             Section {
                 HStack(alignment: .top, spacing: 12) {
                     Image(systemName: cloudSync.statusSymbol)
@@ -575,7 +581,7 @@ struct DataAndWalkersSettingsView: View {
             } header: {
                 Text("iCloud 私有同步（自动绑定 Apple 账号）")
             } footer: {
-                Text("无需注册或单独登录页面：所有遛狗记录自动加密保存在你自己的 iCloud 私有空间，开发者无法查看，换机自动恢复。切换同步开关后将在下次重启 App 时生效；未来如推出增值功能，也将直接通过 Apple StoreKit 2 绑定同一 Apple 账号并支持随时恢复购买。")
+                Text("开启后，普通遛狗记录和狗狗档案等可在同一 Apple 账号的设备间同步。Apple 健康补录和心率仅保存在本机。")
             }
 
             Section("多人遛狗署名") {
@@ -738,25 +744,25 @@ struct PrivacyPolicyView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            DogWalkList {
                 Section("1. 本地优先与 iCloud 私有同步") {
                     Text("「带狗去」没有自建业务服务器，不要求注册独立账号，也不含任何第三方广告、统计、埋点或追踪 SDK。")
-                    Text("默认使用你设备当前登录的 Apple 账号将狗狗档案、遛狗轨迹、照片、排泄记录、体重与旅行日记加密同步到你自己的 iCloud（CloudKit）私有空间，方便跨设备备份与换机恢复；你也可以随时在「云同步与备份」中关闭同步，改为纯本机存储。开发者无法访问你的 iCloud 私有数据。")
+                    Text("默认开启 iCloud 私有同步。狗狗档案、普通遛狗轨迹、照片、排泄、体重和旅行日记等可同步到你的 CloudKit 私有空间。可在「云同步与备份」中关闭。同步不能替代完整备份。")
                 }
                 Section("2. 定位数据与 Apple 天气") {
-                    Text("• 遛狗记录期间：用于在设备本地绘制 GPS 散步轨迹、计算里程、判断忘关遛狗及通过 Apple MapKit 反查地点/城市名称。底层统一保存国际标准 WGS-84 坐标，在中国大陆地图展示时自动适配高德底图坐标系。")
-                    Text("• 出门天气提示（可选）：若开启天气提示，App 仅将常住地或当前位置粗化至约 1.1 公里精度（小数点后 2 位），直接向 Apple WeatherKit 请求实时气温与天气，不经过开发者或第三方广告服务器。关闭开关后不再发起任何天气请求。")
+                    Text("遛狗时用定位绘制路线、计算里程、提醒结束并查询地名。「足迹」查看附近地点和设置常住地时也可按需使用定位。")
+                    Text("天气提示默认开启。App 将常住地或当前位置的经纬度四舍五入到小数点后两位后向 Apple WeatherKit 请求天气。可在「常住地与提醒」中关闭。")
                 }
                 Section("3. Apple 健康（HealthKit）") {
-                    Text("• 仅在你主动授权后读取/写入体能训练、路线与人端心率。所有从 Apple 健康读取的数据（包括补录的历史训练、路线、训练标识与人端心率）均隔离在独立的本机专属健康存储区，不上传至 iCloud（CloudKit）、不纳入系统云备份、不写入 Agent 目录，也绝不用于广告、画像或营销。")
+                    Text("经授权后才会读取或写入 Apple 健康。从健康读取的历史训练、路线、训练标识和心率单独保存在本机，排除在 App 的 CloudKit 同步与 Agent 目录之外。")
                 }
                 Section("4. AI 定制与 Agent 开放目录（可选）") {
                     Text("• 你可以通过「复制提示词 → 粘贴纯 JSON」方式借助任意外部 AI 定制界面与布局，App 不直连任何大模型服务器，也不向外部发送你的健康或位置数据；若你手动将内容粘贴给第三方 AI，请自行确认对方隐私政策。")
-                    Text("• 若主动开启「Agent 同步目录」，App 仅在你选定的文件夹内写出脱敏后的开放格式文件。建议开启「家附近隐私区」并设置常住地。")
+                    Text("若开启 Agent 同步目录，导出内容取决于你选择的数据类别和位置精度。精确模式可包含实际轨迹，请检查文件夹共享范围并设置家附近隐私区。")
                 }
                 Section("5. 费用、导出与删除权") {
-                    Text("• 当前版本全部功能免费下载且无内购或订阅；如未来新增可选增值功能，计划通过 Apple StoreKit 2 一次性非消耗型内购提供，直接绑定你的 Apple 账号并提前更新本政策。")
-                    Text("• 你可随时导出完整 .dogwalk 备份文件或标准 GPX，也可随时删除任意记录、清空 iCloud 数据或卸载 App。")
+                    Text("当前版本免费，无内购或订阅。")
+                    Text("可删除记录或导出备份。.dogwalk 文件未加密，可能含路线、照片与本机健康数据。请妥善保管，卸载 App 不会删除已导出的文件。")
                 }
                 Section("6. 完整在线文本与联系我们") {
                     Link(destination: AppSettingsStore.publicPrivacyPolicyURL) {
@@ -786,18 +792,18 @@ struct HealthKitDisclosureView: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            DogWalkList {
                 Section("读取的 Apple 健康（HealthKit）数据") {
                     Text("• 户外步行及其他户外体能训练与 GPS 路线：用于在你忘记打开本 App 时，手动补录历史遛狗或步行记录。")
                     Text("• 人端心率与步行距离：仅作为遛狗者本人的运动参考展示，不代表狗狗的心率或真实奔跑里程。")
                 }
                 Section("写入的 Apple 健康（HealthKit）数据") {
-                    Text("• 默认模式为「其他训练（护 VO2 Max）」：照常闭合活动圆环并记录 GPS 轨迹与心率，但不会因为狗狗频繁嗅闻停顿而拉低你的 Apple 有氧适能（VO2 Max）评估。")
+                    Text("默认使用「其他训练」。活动圆环和有氧适能估算由 Apple 健康决定。")
                     Text("• 你也可随时切换为「户外步行」，或选择「仅本机保存」完全不向 Apple 健康写入。")
                 }
                 Section("隐私与数据主权承诺") {
-                    Text("• 本 App 不包含任何账号体系、云端后端或第三方统计 SDK。")
-                    Text("• 从 Apple 健康读取的数据（含历史补录训练、路线、训练标识与人端心率）严格存储在独立于 CloudKit 之外的本机专属健康存储区，绝不上传至 iCloud、开发者服务器或 Agent 目录，仅在用户主动导出离线备份文件时包含以供本机换机恢复。")
+                    Text("无需注册独立账号，不接入第三方统计 SDK。")
+                    Text("从 Apple 健康读取的数据保存在本机，不参与 App 的 CloudKit 同步和 Agent 导出。手动导出的 .dogwalk 备份可能含健康数据，请保存在可信位置。")
                 }
             }
             .font(.subheadline)
@@ -857,43 +863,47 @@ struct HealthKitImportSheet: View {
                         .buttonStyle(.borderedProminent)
                     }
                 } else {
-                    List(health.recentWalkingWorkouts, id: \.uuid) { workout in
-                        let imported = existingHKIDs.contains(workout.uuid)
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
-                                HStack(spacing: 6) {
-                                    Text(ChineseFormat.dateTime(workout.startDate))
-                                        .font(.subheadline.weight(.semibold))
-                                    Text(workout.workoutActivityType == .walking ? "户外步行" : "其他训练")
-                                        .font(.caption2)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 2)
-                                        .background(Color.accentColor.opacity(0.12), in: Capsule())
-                                        .foregroundStyle(Color.accentColor)
+                    DogWalkList(embedded: true) {
+                        ForEach(health.recentWalkingWorkouts, id: \.uuid) { workout in
+                            let imported = existingHKIDs.contains(workout.uuid)
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    HStack(spacing: 6) {
+                                        Text(ChineseFormat.dateTime(workout.startDate))
+                                            .font(.subheadline.weight(.semibold))
+                                        Text(workout.workoutActivityType == .walking ? "户外步行" : "其他训练")
+                                            .font(.caption2)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(Color.accentColor.opacity(0.12), in: Capsule())
+                                            .foregroundStyle(Color.accentColor)
+                                    }
+                                    let dist = health.distanceMeters(for: workout).map(ChineseFormat.distance) ?? "无距离"
+                                    Text("\(ChineseFormat.duration(workout.duration)) · \(dist) · \(workout.sourceRevision.source.name)")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
                                 }
-                                let dist = health.distanceMeters(for: workout).map(ChineseFormat.distance) ?? "无距离"
-                                Text("\(ChineseFormat.duration(workout.duration)) · \(dist) · \(workout.sourceRevision.source.name)")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            if imported {
-                                Text("已导入")
-                                    .font(.caption.weight(.medium))
-                                    .foregroundStyle(.secondary)
-                            } else if importingWorkoutID == workout.uuid {
-                                ProgressView()
-                            } else {
-                                Button("导入") {
-                                    Task { await importWorkout(workout) }
+                                Spacer()
+                                if imported {
+                                    Text("已导入")
+                                        .font(.caption.weight(.medium))
+                                        .foregroundStyle(.secondary)
+                                } else if importingWorkoutID == workout.uuid {
+                                    ProgressView()
+                                } else {
+                                    Button("导入") {
+                                        Task { await importWorkout(workout) }
+                                    }
+                                    .buttonStyle(.borderedProminent)
+                                    .controlSize(.small)
                                 }
-                                .buttonStyle(.borderedProminent)
-                                .controlSize(.small)
                             }
                         }
                     }
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .dogWalkPage()
             .navigationTitle("从 Apple 健康补录")
             .navigationBarTitleDisplayMode(.inline)
             .task {
@@ -949,7 +959,7 @@ struct WalkersManagerView: View {
     @State private var name = ""
 
     var body: some View {
-        List {
+        DogWalkList {
             Section {
                 ForEach(walkers) { w in
                     HStack {
@@ -1009,7 +1019,7 @@ struct AgentEcosystemSettingsView: View {
     var body: some View {
         @Bindable var bindSettings = settings
 
-        Form {
+        DogWalkForm {
             Section {
                 Toggle("开启 Agent 同步文件夹", isOn: $bindSettings.agentSyncEnabled)
                 Button {

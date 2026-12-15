@@ -56,7 +56,7 @@ struct TripDetailView: View {
             }
             .padding(16)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        .dogWalkCanvas(palette)
         .navigationTitle(trip.title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -339,7 +339,7 @@ struct EditTripSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("旅行信息") {
                     TextField("标题", text: $title)
                     TextField("目的地城市", text: $city)
@@ -403,7 +403,7 @@ struct AddTripEntrySheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("日期与文字") {
                     DatePicker("日期", selection: $day, displayedComponents: .date)
                     TextField("记下今天带狗去了哪里、遇到了什么趣事…", text: $text, axis: .vertical)

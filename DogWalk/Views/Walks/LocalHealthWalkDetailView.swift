@@ -100,7 +100,7 @@ struct LocalHealthWalkDetailView: View {
             }
             .padding(16)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        .dogWalkCanvas(palette)
         .navigationTitle(walk.placeName ?? walk.cityName ?? "Apple 健康补录")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {

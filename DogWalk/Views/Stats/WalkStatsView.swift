@@ -173,7 +173,7 @@ struct WalkStatsView: View {
             }
             .padding(16)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        .dogWalkCanvas(palette)
         .navigationTitle("统计与里程碑")
         .navigationBarTitleDisplayMode(.inline)
         .task(id: refreshKey) {

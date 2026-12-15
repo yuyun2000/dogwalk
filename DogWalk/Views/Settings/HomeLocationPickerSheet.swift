@@ -42,6 +42,8 @@ struct HomeLocationPickerSheet: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(WalkSessionManager.self) private var session
+    @Environment(AppSettingsStore.self) private var settings
+    @Environment(\.colorScheme) private var scheme
 
     @State private var camera: MapCameraPosition = .automatic
     @State private var pickedCoordinate: GeoCoordinate?
@@ -51,6 +53,7 @@ struct HomeLocationPickerSheet: View {
     @State private var geocodeTask: Task<Void, Never>?
 
     var body: some View {
+        let palette = DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: scheme)
         NavigationStack {
             VStack(spacing: 0) {
                 ZStack {
@@ -132,15 +135,16 @@ struct HomeLocationPickerSheet: View {
                             .font(.headline)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 13)
-                            .background(pickedCoordinate != nil ? Color.orange : Color.gray.opacity(0.4), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                            .foregroundStyle(.white)
+                            .background(pickedCoordinate != nil ? palette.accent : palette.innerChip, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                            .foregroundStyle(pickedCoordinate != nil ? palette.onAccent : palette.secondaryText)
                     }
                     .buttonStyle(.plain)
                     .disabled(pickedCoordinate == nil)
                 }
                 .padding(16)
-                .background(.regularMaterial)
+                .background(palette.card)
             }
+            .dogWalkPage()
             .navigationTitle("在地图上标注常住地")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

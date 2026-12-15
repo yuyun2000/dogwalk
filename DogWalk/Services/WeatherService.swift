@@ -69,7 +69,9 @@ final class WeatherService {
         let location = CLLocation(latitude: coarse.latitude, longitude: coarse.longitude)
         do {
             let current = try await WeatherKit.WeatherService.shared.weather(for: location, including: .current)
-            if attributionLegalURL == nil, let attr = try? await WeatherKit.WeatherService.shared.attribution {
+            // Keep a live observation and its required data-source link together.
+            if attributionLegalURL == nil {
+                let attr = try await WeatherKit.WeatherService.shared.attribution
                 attributionLegalURL = attr.legalPageURL
                 attributionMarkLightURL = attr.combinedMarkLightURL
                 attributionMarkDarkURL = attr.combinedMarkDarkURL
@@ -100,7 +102,7 @@ final class WeatherService {
         } catch {
             guard AppSettingsStore.shared.weatherTipEnabled else { return }
             logger.notice("Apple WeatherKit fetch unavailable: \(error.localizedDescription, privacy: .public)")
-            lastError = "暂无法获取 Apple 天气（离线或待配置 WeatherKit 签名）"
+            lastError = "暂时无法获取天气，请稍后再试。"
         }
     }
 

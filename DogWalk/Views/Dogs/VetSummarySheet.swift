@@ -100,7 +100,7 @@ struct VetSummarySheet: View {
                 }
                 .padding(16)
             }
-            .background(palette.canvas.ignoresSafeArea())
+            .dogWalkCanvas(palette)
             .navigationTitle("兽医就诊摘要（近 14 天）")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

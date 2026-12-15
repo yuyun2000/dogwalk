@@ -33,6 +33,8 @@ struct FootprintsAndTripsView: View {
     @State private var showCreateTripSheet = false
 
     @State private var cachedClusters: [PlaceCluster] = []
+    @State private var cachedCityCount = 0
+    @State private var cachedDistanceMeters = 0.0
     @State private var cachedTripSuggestions: [TripSuggestion] = []
     @State private var cachedPolylines: [CachedWalkPolyline] = []
 
@@ -62,7 +64,6 @@ struct FootprintsAndTripsView: View {
                 .pickerStyle(.segmented)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
-                .background(palette.canvas)
 
                 if mode == .footprints {
                     footprintsContent
@@ -70,7 +71,7 @@ struct FootprintsAndTripsView: View {
                     tripsContent
                 }
             }
-            .background(palette.canvas.ignoresSafeArea())
+            .dogWalkCanvas(palette)
             .navigationTitle("足迹与旅行")
             .toolbar {
                 if mode == .trips {
@@ -84,7 +85,7 @@ struct FootprintsAndTripsView: View {
                 }
             }
             .sheet(isPresented: $showCreateTripSheet) {
-                CreateTripSheet(allWalks: walks, existingTrips: trips)
+                CreateTripSheet(allWalks: walks.filter { $0.source != .healthKit }, existingTrips: trips)
             }
             .onChange(of: homeCoordKey) { _, _ in
                 if settings.homeCoordinate != nil {
@@ -92,10 +93,14 @@ struct FootprintsAndTripsView: View {
                 }
             }
             .task(id: refreshKey) {
-                let summaries = walks.map { $0.toSummaryDTO() } + localHealthWalks.map { $0.toSummaryDTO() }
+                // 地图和统计可展示本机健康补录，写入同步库的旅行不能引用这些记录。
+                let tripWalks = walks.filter { $0.source != .healthKit }.map { $0.toSummaryDTO() }
+                let summaries = tripWalks + localHealthWalks.map { $0.toSummaryDTO() }
                 cachedClusters = PlaceClusterEngine.cluster(walks: summaries)
+                cachedCityCount = Set(summaries.compactMap(\.cityName).filter { !$0.isEmpty }).count
+                cachedDistanceMeters = summaries.reduce(0.0) { $0 + $1.distanceMeters }
                 cachedTripSuggestions = PlaceClusterEngine.detectTripSuggestions(
-                    walks: summaries,
+                    walks: tripWalks,
                     existingTrips: trips.map { $0.toDTO() },
                     homeCenter: settings.homeCoordinate,
                     thresholdKm: settings.tripDistanceThresholdKm
@@ -358,10 +363,8 @@ struct FootprintsAndTripsView: View {
 
                 HStack(spacing: 10) {
                     footprintMetric(title: "去过地点", value: "\(cachedClusters.count) 处", icon: "mappin.and.ellipse")
-                    let cities = Set(walks.compactMap { $0.cityName?.isEmpty == false ? $0.cityName : nil })
-                    footprintMetric(title: "解锁城市", value: "\(cities.count) 座", icon: "building.2")
-                    let totalKm = walks.reduce(0.0) { $0 + $1.distanceMeters }
-                    footprintMetric(title: "累计里程", value: ChineseFormat.distance(totalKm), icon: "figure.walk")
+                    footprintMetric(title: "解锁城市", value: "\(cachedCityCount) 座", icon: "building.2")
+                    footprintMetric(title: "累计里程", value: ChineseFormat.distance(cachedDistanceMeters), icon: "figure.walk")
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -637,7 +640,7 @@ struct CreateTripSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("旅行信息") {
                     TextField("标题（如：惠州海边周末）", text: $title)
                     TextField("目的地城市（如：惠州市）", text: $city)

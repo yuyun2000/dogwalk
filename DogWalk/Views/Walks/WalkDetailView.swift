@@ -106,7 +106,7 @@ struct WalkDetailView: View {
             }
             .padding(16)
         }
-        .background(palette.canvas.ignoresSafeArea())
+        .dogWalkCanvas(palette)
         .navigationTitle(walk.placeName ?? "遛狗详情")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -594,7 +594,7 @@ struct WalkEditSheet: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            DogWalkForm {
                 Section("地点") {
                     TextField("地点名称", text: $placeName)
                     TextField("城市", text: $cityName)
