@@ -127,7 +127,18 @@ enum StoreDemoFixtureLoader {
         settings.hkWriteMode = .otherProtectVO2
         settings.showFullHome = true
 
-        if requestedTheme == "matcha" {
+        if requestedTheme == "layout" {
+            // Exercise the same paste, merge and persistence path as the import sheet.
+            if let sample = try? AgentLayoutJSONExtractor.parse(rawText: AppSettingsStore.layoutExample) {
+                var layout = sample.layout
+                if ProcessInfo.processInfo.arguments.contains("--demo-hide-tabs") {
+                    layout.navigationTabs = AgentUILayoutSpec.defaultTabs.map {
+                        AgentTabConfig(kind: $0.kind, enabled: $0.kind == .walks || $0.kind == .settings)
+                    }
+                }
+                settings.applyAgentLayout(layout, designer: "示例")
+            }
+        } else if requestedTheme == "matcha" {
             let aiLayout = AgentUILayoutSpec(
                 theme: .sunlitMeadow,
                 customGreeting: "微风正好，去公园闻闻青草香吧",

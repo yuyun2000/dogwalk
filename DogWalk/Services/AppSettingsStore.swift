@@ -239,6 +239,15 @@ final class AppSettingsStore {
         uiLayout = clean
     }
 
+    /// Repair pre-existing in-memory layouts when an editor opens, just as on import and reload.
+    func restoreEssentialLayoutEntries() {
+        let tabs = uiLayout.effectiveNavigationTabs.filter(\.enabled).map(\.kind)
+        if !tabs.contains(.walks) || !tabs.contains(.settings) ||
+            !uiLayout.phoneHomeModules.contains(where: { $0.kind == .quickActions && $0.enabled }) {
+            uiLayout = uiLayout.sanitized()
+        }
+    }
+
     /// 撤销最近一次 Agent 或主题修改，还原到上一版快照。
     @discardableResult
     func revertToPreviousUILayout() -> Bool {
@@ -292,14 +301,43 @@ final class AppSettingsStore {
 
     static let themeGuideURL = publicSiteURL.appendingPathComponent("theme.html")
     static let themeExample = ##"{"name":"海盐薄荷","accent":"#14735F","background":"#EFF8F5","card":"#FFFFFF","text":"#163C32"}"##
+    static let layoutExample = ##"{"name":"松林漫步","accent":"#25644F","background":"#F0F6F0","card":"#FFFFFF","text":"#183C30","modules":[{"kind":"quickActions","shape":"capsule"},{"kind":"todayProgressHero","shape":"chamfered","style":"compact","hide":["avatar"]},{"kind":"weeklyOverviewMini","span":1,"shape":"rounded"},{"kind":"footprintsMini","span":1,"shape":"square"}],"actions":[{"action":"startWalk","prominent":true,"shape":"capsule"},"logWater","openStats"],"tabs":["walks","footprints","settings"]}"##
 
-    /// 不携带当前布局、用户自定义文案或记录。离线模型也能直接照例返回配色。
+    /// Both prompts use public examples. Current cards, greetings, records and device state stay local.
     var agentDesignPromptGuide: String {
         """
-        为「带狗去」设计主题。只输出一个 JSON 对象，不要解释。指南 \(Self.themeGuideURL.absoluteString)
-        无法读网页也可直接按此例换色，保证文字清晰，颜色用 #RRGGBB。
-        \(Self.themeExample)
-        我的风格偏好：
+        请先读 \(Self.themeGuideURL.absoluteString) ，为「带狗去」设计主题与布局。即使只有一个风格词，也请主动安排首页模块的去留、顺序、单双列、形状和快捷动作。仅换色时省略布局。只返回一个 JSON 对象。无法访问指南时可参考 {"modules":["quickActions","todayProgressHero"],"actions":["startWalk","logWater"]}。
+        我的需求：
+        """
+    }
+
+    var offlineDesignPromptGuide: String {
+        """
+        你是「带狗去」的 iPhone 与 Apple Watch 界面设计师。即使我只给一个风格词，也请主动设计配色、模块取舍、顺序、行列、形状和操作。全部规则已在下方，无需联网。仅返回一个合法 JSON 对象，键和字符串用英文双引号。字段按需填写，未写字段沿用当前设置。数组整组替换，请列全要保留的项目。仅换色时省略布局字段。可用 reason 简述变化。不要生成代码、链接或虚构健康数据。
+
+        首页
+        modules 按从上到下的顺序只列想展示的模块。每项可写模块名或对象，kind 为模块名。可选 title 为短标题，span 为 2 全宽或 1 半宽，相邻两个半宽并排，窄屏可转单列。shape 用 rounded 圆角、square 直角、capsule 胶囊（高卡用大圆角）或 chamfered 切角。今日进度和快捷操作可设 style 为 compact、standard、hero、minimal。
+        可选模块有 greetingHeader 问候、weatherPawTip 天气、agentBriefing 贴士、todayProgressHero 今日进度、quickActions 快捷操作（必留）、standalonePotty 居家记录、weeklyOverviewMini 周趋势、dogProfileMini 狗狗档案、footprintsMini 足迹、recentWalks 时间线（limit 为 1 至 100 的整数）。天气和记录按实际条件显示。
+        hide 是要隐藏的子元素名数组。进度可藏 ringGauge、avatar、ageBadge、walkCount、watchBadge、pottyPills，问候可藏 headline、subtitle，天气可藏 detail，默认快捷操作可藏 pee、poop，时间线可藏 walkerName、photoIcon、sourceBadge、pottyCounts。顶层 customGreeting 为问候语，agentBriefing 为含 title、message 和可选 badge 的对象。
+
+        操作与导航
+        actions 为最多 6 个快捷按钮，每项写动作名或含 action 的对象，可加 title、icon、tintHex、shape、prominent。prominent 为 true 的主按钮先独占一行。toolbar 为最多 4 个工具栏动作名，phoneChrome.homeTitle 可改首页标题。图标用 SF Symbols。
+        动作仅限 startWalk（必须保留）、logPee、logPoop、logWater、openStats、openManualWalk、openFootprints、openDogs、openSettings、openThemeSettings。默认从设置进入主题页。
+        tabs 按顺序列出可见页 walks、footprints、dogs、settings，保留 walks 和 settings。可用含 kind、customTitle、customSymbol 的对象。隐藏的足迹和狗狗可从首页「更多」访问。defaultTab 选可见页。
+
+        自定义卡片
+        cards 最多 8 张，每张填唯一 id、title、template（note、metrics、checklist、progress、actionLauncher），用 {"card":"对应的id"} 放到 modules 中。可选 subtitle、badge、icon、accentHex、backgroundHex、progressValue（0 至 1）、items。items 最多 8 项，每项填 label，可选 value、icon、done、action、tintHex。
+
+        视觉
+        name 为主题名，accent 主色、background 背景、card 卡片、text 文字。颜色均用 #RRGGBB，保证文字清晰。可选 appearance（system、light、dark）、surfaceStyle（warmPaper、liquidGlass、softElevated、outlinedMinimal、tintedGradient）、typography（rounded、editorialSerif、modernSans、technicalMono）、density（compact、comfortable、spacious）、cardCornerRadius（8 至 32）、shadowIntensity（0 至 1.5）。
+        也可用 themeTokens 内的 customThemeName、上述风格字段、lightPalette 和 darkPalette。色板可含 canvasHex、canvasGradientEndHex、cardHex、innerChipHex、cardBorderHex、accentHex、secondaryAccentHex、primaryTextHex、secondaryTextHex、onAccentHex。不要重复指定同一颜色。
+
+        手表
+        watchLayout 对象可设 accentHex、深色 backgroundHex、pageOrder（controls、quickLog、status 三页各一次）、defaultActivePage（从 0 开始）、quickButtons（pee、poop、social、water）、buttonLabels（按按钮名设置短文案）、primaryMetrics（duration、distance、puppyCap、heartRate）、compactMetrics（布尔值 true 或 false）、idleHeadline、idleTipText、showIdleTip（布尔值）、quickSocialTitles（字符串数组）。
+
+        布局示例
+        \(Self.layoutExample)
+        我的需求：
         """
     }
 

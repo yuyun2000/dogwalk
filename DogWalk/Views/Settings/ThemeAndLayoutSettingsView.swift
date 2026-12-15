@@ -3,7 +3,7 @@ import SwiftData
 import SwiftUI
 import UIKit
 
-/// 外观主题与 AI 界面定制主台（清爽分层：顶部「复制提示词 ↔ 粘贴 AI 方案」，中部主题与材质，底部 3 个二级编排入口）。
+/// 主题与布局。先选择提示词，再预览方案，确认后才会写入。
 struct ThemeAndLayoutSettingsView: View {
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.modelContext) private var context
@@ -14,6 +14,7 @@ struct ThemeAndLayoutSettingsView: View {
 
     @State private var showPasteImportSheet = false
     @State private var showResetConfirm = false
+    @State private var completePrompt = true
     @State private var copiedPrompt = false
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -77,7 +78,6 @@ struct ThemeAndLayoutSettingsView: View {
         @Bindable var bindSettings = settings
 
         DogWalkForm {
-            // 短提示词不带出当前配置。布局字段可按需从在线指南读取。
             Section {
                 VStack(alignment: .leading, spacing: 10) {
                     HStack(spacing: 10) {
@@ -100,19 +100,25 @@ struct ThemeAndLayoutSettingsView: View {
                         }
                     }
 
-                    Text("把提示词发给豆包等 AI，末尾加一个风格词，比如「奶茶」。复制整段回复回来，预览满意再应用。")
+                    Picker("提示词版本", selection: $completePrompt) {
+                        Text("完整离线").tag(true)
+                        Text("简短联网").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .onChange(of: completePrompt) { copiedPrompt = false }
+
+                    Text(completePrompt
+                         ? "含全部设计规则，AI 无需访问网页。发给豆包等 AI 后补一句「开始按钮置顶，周报和足迹并排」。"
+                         : "适合能访问网页的 AI。提示词含指南链接，发出时补上想要的风格和布局。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
 
                     let actions = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
                     actions {
                         Button {
-                            UIPasteboard.general.string = settings.agentDesignPromptGuide
+                            UIPasteboard.general.string = completePrompt ? settings.offlineDesignPromptGuide : settings.agentDesignPromptGuide
                             copiedPrompt = true
-                            Task {
-                                try? await Task.sleep(for: .seconds(2))
-                                copiedPrompt = false
-                            }
                         } label: {
                             Label(copiedPrompt ? "已复制" : "复制提示词", systemImage: copiedPrompt ? "checkmark.circle.fill" : "doc.on.doc")
                                 .font(.caption.weight(.semibold))
@@ -122,6 +128,11 @@ struct ThemeAndLayoutSettingsView: View {
                                 .foregroundStyle(palette.primaryText)
                         }
                         .buttonStyle(.plain)
+                        .task(id: copiedPrompt) {
+                            guard copiedPrompt else { return }
+                            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                            copiedPrompt = false
+                        }
 
                         Button {
                             showPasteImportSheet = true
@@ -150,7 +161,7 @@ struct ThemeAndLayoutSettingsView: View {
                     }
                 }
             } header: {
-                Text("用 AI 设计主题")
+                Text("用 AI 设计主题与布局")
             }
 
             // 2. 内置主题画廊与视觉材质
@@ -349,7 +360,11 @@ struct PhoneHomeModulesSettingsView: View {
             Section {
                 ForEach($bindSettings.uiLayout.phoneHomeModules) { $mod in
                     HStack {
-                        Toggle(moduleTitle(mod), isOn: $mod.enabled)
+                        if mod.kind == .quickActions {
+                            LabeledContent("快捷操作", value: "常驻保留")
+                        } else {
+                            Toggle(moduleTitle(mod), isOn: $mod.enabled)
+                        }
                         if mod.columnSpan == 1 {
                             Text("双列")
                                 .font(.caption2)
@@ -370,7 +385,7 @@ struct PhoneHomeModulesSettingsView: View {
                     EditButton().font(.caption)
                 }
             } footer: {
-                Text("支持点右上角编辑后上下拖拽排序；AI 还可通过 `columnSpan: 1` 让相邻卡片双列并排，或用 `hiddenElements` 隐藏子元素。")
+                Text("点「编辑」拖动排序。相邻两张半宽卡片可并排，开始遛狗入口始终保留。")
             }
 
             Section("个性化问候与贴士卡") {
@@ -396,7 +411,10 @@ struct PhoneHomeModulesSettingsView: View {
         }
         .navigationTitle("首页模块编排")
         .navigationBarTitleDisplayMode(.inline)
-        .onAppear { greetingDraft = settings.uiLayout.customGreeting ?? "" }
+        .onAppear {
+            settings.restoreEssentialLayoutEntries()
+            greetingDraft = settings.uiLayout.customGreeting ?? ""
+        }
         .onDisappear { applyGreeting() }
     }
 
@@ -440,7 +458,7 @@ struct NavigationTabsSettingsView: View {
                             .frame(width: 24)
                         Text(tab.customTitle ?? tab.kind.defaultTitle)
                         Spacer()
-                        if tab.kind == .settings {
+                        if tab.kind == .settings || tab.kind == .walks {
                             Text("常驻保留")
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
@@ -460,10 +478,11 @@ struct NavigationTabsSettingsView: View {
                     }
                 }
             } footer: {
-                Text("「设置」Tab 会始终保留，防止误隐藏导致无法进入设置页；AI 可进一步自定义 Tab 排序、名称与图标。")
+                Text("遛狗和设置始终保留。隐藏的足迹和狗狗仍可从首页「更多」打开。默认从设置进入主题页。")
             }
         }
         .navigationTitle("底部导航 Tab 栏")
+        .onAppear { settings.restoreEssentialLayoutEntries() }
         .navigationBarTitleDisplayMode(.inline)
     }
 }
