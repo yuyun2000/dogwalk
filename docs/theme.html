@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>带狗去 · 主题设计指南与调色板</title>
-  <meta name="description" content="带狗去 DogWalk 的 AI 配色、手机布局与 Apple Watch 设计指南。可直接调色并复制兼容的 JSON。">
+  <title>带狗去 · 首页布局与主题设计指南</title>
+  <meta name="description" content="带狗去 DogWalk 的 AI 布局与主题设计指南。组合首页组件、按钮形状和配色，复制 JSON 后即可在手机预览。">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="theme.css">
   <script defer src="theme.js"></script>
@@ -20,27 +20,29 @@
   <main>
     <section class="hero">
       <div>
-        <p class="eyebrow">DogWalk &nbsp; / &nbsp; 手动粘贴导入</p>
-        <h1>给散步换个颜色</h1>
-        <p class="lead">选一组配色，或点色块自己调。复制后，在「设置 → 外观主题与 AI 界面定制 → 粘贴并预览」里确认。随时可以撤销上次修改。</p>
-        <div class="actions"><a class="button primary" href="#play">试试调色板</a><a class="button" href="#agent">给 AI 的设计指南</a></div>
-      </div>
-      <div id="preview" aria-label="配色示意，实际效果以 App 预览为准">
-        <div class="preview-title">带狗去 <span id="sample-title">海盐薄荷</span></div>
-        <div class="preview-card">
-          <svg width="90" height="90" viewBox="0 0 96 96" aria-hidden="true">
-            <circle cx="48" cy="48" r="40" fill="none" stroke="currentColor" stroke-width="7" opacity=".08"/>
-            <circle cx="48" cy="48" r="40" fill="none" stroke="var(--color-accent)" stroke-width="7" stroke-dasharray="181 252" stroke-linecap="round" transform="rotate(-90 48 48)"/>
-            <text x="48" y="55" text-anchor="middle" fill="currentColor" font-size="20" font-weight="650">72%</text>
-          </svg>
-          <div><strong>再散步 17 分钟</strong><br>今日已走 2.6 公里</div>
+        <p class="eyebrow">DOGWALK　 /　首页设计</p>
+        <h1>让首页配合你的<br>散步习惯</h1>
+        <p class="lead">想一键出门，还是先看本周运动量？选一套布局，换上喜欢的颜色，再粘贴到「设置 → 外观主题与 AI 界面定制」里预览。</p>
+        <div class="presets" role="group" aria-label="首页布局">
+          <button type="button" data-layout="light" aria-pressed="false">轻装出门</button>
+          <button type="button" data-layout="daily" aria-pressed="true">运动看板</button>
+          <button type="button" data-layout="pack" aria-pressed="false">出门清单</button>
         </div>
-        <div class="mock-button">开始遛狗</div>
+        <div class="actions"><button class="button primary" type="button" data-copy="layout-json">复制布局和配色</button><a class="button" href="#agent">给 AI 的设计指南</a></div>
+      </div>
+      <div id="preview" aria-label="布局示意，示例数据，以 App 实际显示为准">
+        <div class="preview-title">带狗去 <span id="sample-title">海盐薄荷</span></div>
+        <div id="home-example" aria-live="polite"></div>
+        <div id="tab-example"></div>
       </div>
     </section>
+    <details class="layout-code">
+      <summary>查看布局 JSON</summary>
+      <pre><code id="layout-json" data-example>{"modules":["todayProgressHero","quickActions",{"kind":"dogProfileMini","span":1},{"kind":"footprintsMini","span":1}],"actions":["startWalk","logPee","logWater"]}</code></pre>
+    </details>
     <section id="play" aria-labelledby="picker-title">
-      <h2 id="picker-title">挑一种心情</h2>
-      <p class="muted">配色只在本页生成，不会读取你的记录。色块和示意图可预览手机配色，手表单独设置。</p>
+      <h2 id="picker-title">只想换颜色？</h2>
+      <p class="muted">配色会同步到上方示意图。「复制这套配色」保留现有布局。所有选择只在浏览器中处理，无需上传资料。</p>
       <div class="picker">
         <div class="presets">
           <button type="button" data-preset="mint" aria-pressed="true">海盐薄荷</button>
@@ -61,7 +63,41 @@
     <article id="agent">
       <p class="eyebrow">DogWalk &nbsp; / &nbsp; Agent 设计指南</p>
       <h2>给 AI 的输出规则</h2>
-      <p><strong>只输出一个有效的 JSON 对象。</strong>使用英文双引号，不加解说、注释或省略号。用户只说了风格词时，仅设计手机配色。最简单的方案只需一个 <code>accent</code>。所有颜色用 <code>#RRGGBB</code>，不要附带透明度。无需询问用户的宠物档案、定位、健康数据或现有配置。</p>
+      <p><strong>只输出一个有效的 JSON 对象。</strong>使用英文双引号，不加解说、注释或省略号。即使用户只给一个风格词，也要结合散步场景编排首页。优先决定该显示哪些模块、哪个操作最重要，再安排单双列、形状和配色。用户明确只想换色时才省略布局。所有颜色用 <code>#RRGGBB</code>，不要附带透明度。无需询问用户的宠物档案、定位、健康数据或现有配置。</p>
+      <h3>首页按什么顺序排</h3>
+      <p><code>modules</code> 从上到下列出要显示的模块，未列出的模块收起，能在 App 里重新开启。字符串代表模块名，对象可细调标题、宽度和形状。保留 <code>quickActions</code> 和 <code>startWalk</code>。相邻两个 <code>span: 1</code> 并排，落单、窄屏或大字时回到整行。<code>span: 2</code> 占满一行。</p>
+      <pre><code id="dashboard" data-example>{
+  "name": "林间晨练", "accent": "#216343",
+  "modules": [
+    {"kind":"todayProgressHero","style":"hero","shape":"chamfered","hide":["pottyPills"]},
+    {"kind":"quickActions","shape":"capsule"},
+    {"kind":"dogProfileMini","span":1,"title":"成长"},
+    {"kind":"footprintsMini","span":1,"shape":"square"},
+    {"card":"pack","shape":"rounded"},
+    {"kind":"recentWalks","limit":3}
+  ],
+  "cards": [
+    {"id":"pack","template":"checklist","title":"出门清单",
+     "items":[{"label":"牵引绳"},{"label":"水壶"}]}
+  ],
+  "actions": [
+    {"action":"startWalk","title":"出门散步","prominent":true},
+    {"action":"logWater","shape":"rounded"},"openStats"
+  ],
+  "toolbar": ["openStats","openManualWalk"],
+  "tabs": ["walks","settings"]
+}</code></pre>
+      <button type="button" data-copy="dashboard">复制完整首页示例</button>
+      <dl>
+        <dt>modules</dt>
+        <dd>greetingHeader 问候、weatherPawTip 天气、agentBriefing 贴士、todayProgressHero 今日进度、quickActions 开遛与随手记、standalonePotty 居家记录、weeklyOverviewMini 周趋势、dogProfileMini 狗狗、footprintsMini 足迹、recentWalks 时间线。贴士、居家记录和天气按实际数据与用户设置显示。</dd>
+        <dd><code>shape</code> 可用 rounded 圆角、square 直角、chamfered 切角或 capsule 胶囊。高卡片用大圆角保护内容。<code>style</code> 可为 standard、compact、hero 或 minimal，用于今日进度和快捷操作。时间线 <code>limit</code> 为 1 至 100。自定义卡片在 <code>cards</code> 里定义，用 <code>{"card":"标识"}</code> 插入。清单、指标、进度均展示固定内容，请勿虚构实时数据。</dd>
+        <dt>hide</dt>
+        <dd>数组只填本模块的子元素。问候可藏 headline、subtitle，天气可藏 detail，进度可藏 ringGauge、avatar、ageBadge、walkCount、watchBadge、pottyPills，随手记可藏 pee、poop，时间线可藏 walkerName、photoIcon、sourceBadge、pottyCounts。</dd>
+        <dt>actions · toolbar · tabs</dt>
+        <dd>快捷操作最多 6 个，按钮可单独设置 shape。prominent 为 true 的主按钮排在前面，各占一行。toolbar 控制首页「更多」里的动作，最多 4 个，空数组可收起默认项。tabs 只列需要显示的底栏入口，始终保留 walks 和 settings。隐藏的狗狗或足迹仍可从「更多」访问。默认只在设置中进入主题编辑。</dd>
+      </dl>
+      <h3>只更改配色时</h3>
       <pre><code data-example>{"accent":"#14735F"}</code></pre>
       <p>推荐给出 <code>name</code>、<code>accent</code>、<code>background</code>、<code>card</code>、<code>text</code>，分别表示主题名、主色、背景、卡片和正文。保证正文在背景与卡片上都清晰，建议对比度至少为 4.5∶1。简版会根据背景明暗选择外观。只改主色时保留原来的明暗偏好。</p>
       <h3>需要跟随系统切换明暗时</h3>
@@ -76,8 +112,8 @@
   }
 }</code></pre>
       <button type="button" data-copy="dual">复制明暗双主题</button>
-      <h3>需要改布局或手表时</h3>
-      <p>仅在用户提出要求时增加下列字段。省略的对象字段沿用现有设置，数组会整组替换。每个设置只用一种写法，别把示例拼成多个对象。手表用深色底和醒目的强调色。独立的手表配色放在 <code>watchLayout</code> 里。</p>
+      <h3>完整字段与手表</h3>
+      <p>支持使用原来的完整字段。省略的对象字段沿用现有设置，数组会整组替换。每个设置只用一种写法，别把示例拼成多个对象。手表用深色底和醒目的强调色。独立的手表配色放在 <code>watchLayout</code> 里。</p>
       <pre><code id="advanced" data-example>{
   "themeTokens": {
     "customThemeName": "晚风", "appearance": "dark",
@@ -101,17 +137,17 @@
         <dd><code>appearance</code> 选 system、light 或 dark。<code>lightPalette</code> 和 <code>darkPalette</code> 的颜色键为 canvasHex、canvasGradientEndHex、cardHex、innerChipHex、cardBorderHex、accentHex、secondaryAccentHex、primaryTextHex、secondaryTextHex、onAccentHex。</dd>
         <dd><code>surfaceStyle</code> 选 warmPaper、liquidGlass、softElevated、outlinedMinimal、tintedGradient。<code>typography</code> 选 rounded、modernSans、editorialSerif、technicalMono。<code>density</code> 选 compact、comfortable、spacious。圆角 <code>cardCornerRadius</code> 为 8 到 32，阴影 <code>shadowIntensity</code> 为 0 到 1.5。</dd>
         <dt>navigationTabs · defaultTab</dt>
-        <dd>导航数组各项用 kind、enabled、customTitle、customSymbol。kind 和默认页只能是 walks、footprints、dogs、settings。保留 settings 和至少一个可用首页。图标填 SF Symbols 名称。</dd>
+        <dd>导航数组各项用 kind、enabled、customTitle、customSymbol。kind 和默认页只能是 walks、footprints、dogs、settings。保留 walks 和 settings，隐藏的标签要明确写 enabled 为 false。图标填 SF Symbols 名称。</dd>
         <dt>phoneHomeModules · customCards</dt>
-        <dd>模块数组每项提供 kind 和 enabled，可加 customTitle、columnSpan（1 半宽、2 全宽）、maxItems、hiddenElements。kind 支持 greetingHeader、weatherPawTip、agentBriefing、todayProgressHero、quickActions、standalonePotty、weeklyOverviewMini、dogProfileMini、footprintsMini、recentWalks、customCard。</dd>
+        <dd>模块数组每项提供 kind 和 enabled，可加 shape、styleVariant、customTitle、columnSpan（1 半宽、2 全宽）、maxItems、hiddenElements。与简写 modules 不同，完整格式会补齐内置模块，请对无需显示的模块显式写 enabled 为 false。</dd>
         <dd>自定义卡片最多 8 张。每张用唯一 id、title 和 template（note、metrics、checklist、progress 或 actionLauncher），可加 subtitle、badge、icon、accentHex、backgroundHex、progressValue（0 到 1）与 items 数组。模块用 customCardID 引用卡片。卡片条目提供 label，可带 value、icon、done、action、tintHex。</dd>
         <dt>phoneChrome · customGreeting · agentBriefing</dt>
-        <dd>首页标题用 homeTitle。toolbarActions 为最多 4 个动作的数组。quickActionButtons 数组各项用 action、title、icon、tintHex、prominent。动作只支持 startWalk、logPee、logPoop、logWater、openStats、openThemeSettings、openManualWalk、openFootprints、openDogs、openSettings。问候语为字符串，简报用 title、message 和可选的 badge。不要编造健康或运动事实。</dd>
+        <dd>首页标题用 homeTitle。toolbarActions 为最多 4 个动作的数组。quickActionButtons 数组各项用 action、title、icon、tintHex、shape、prominent。动作只支持 startWalk、logPee、logPoop、logWater、openStats、openThemeSettings、openManualWalk、openFootprints、openDogs、openSettings。问候语为字符串，简报用 title、message 和可选的 badge。不要编造健康或运动事实。</dd>
         <dt>watchLayout</dt>
-        <dd>pageOrder 数组包含 controls、quickLog、status 各一次。defaultActivePage 是 0 到 2 的整数下标。quickButtons 可选 pee、poop、social、water。primaryMetrics 可选 duration、distance、puppyCap、heartRate。还可设 buttonLabels、quickSocialTitles、idleHeadline、idleTipText、showIdleTip、compactMetrics。</dd>
+        <dd>pageOrder 数组包含 controls、quickLog、status 各一次。defaultActivePage 是 0 到 2 的整数下标。quickButtons 可选 pee、poop、social、water。primaryMetrics 可选 duration、distance、puppyCap、heartRate。还可设 buttonLabels、quickSocialTitles、idleHeadline、idleTipText、showIdleTip、compactMetrics。后两项必须为 true 或 false。</dd>
       </dl>
       <h3>导入遇到问题</h3>
-      <p>只复制一套设计，并核对错误提示里的字段名。过长或不完整的回复可以让 AI 先返回五个简版字段。编辑框的「试用示例」可帮你排查当前版本是否支持简版。旧版本请使用上面的完整字段写法。</p>
+      <p>只复制一套设计，并核对错误提示里的字段名。如果 AI 无法访问网页，在 App 选择「完整离线」即可一次复制全部说明。预览时核对隐藏项、底栏和动作，确认后再应用。旧版本请使用上面的完整字段写法。</p>
       <p><a href="https://github.com/yuyun2000/dogwalk/blob/main/Packages/DogWalkCore/Sources/DogWalkCore/Models/ThemeAndLayoutSpec.swift">查看完整字段定义</a> · <a href="support.html">技术支持</a></p>
     </article>
   </main>

@@ -18,6 +18,72 @@ function ratio(a, b) {
   const pair = [luminance(a), luminance(b)];
   return (Math.max(...pair) + .05) / (Math.min(...pair) + .05);
 }
+const designs = {
+  light: {
+    modules: [{kind: 'quickActions', style: 'minimal', shape: 'capsule'}],
+    actions: ['startWalk', 'logWater'], tabs: ['walks', 'settings']
+  },
+  daily: {
+    modules: [{kind: 'todayProgressHero', style: 'hero', shape: 'chamfered', hide: ['pottyPills']},
+      {kind: 'quickActions', shape: 'capsule'},
+      {kind: 'dogProfileMini', span: 1, shape: 'rounded'},
+      {kind: 'footprintsMini', span: 1, shape: 'square'}],
+    actions: ['startWalk', 'logPee', 'logWater'], tabs: ['walks', 'footprints', 'dogs', 'settings']
+  },
+  pack: {
+    modules: [{card: 'bag', shape: 'rounded'}, {kind: 'quickActions', shape: 'chamfered'}],
+    cards: [{id: 'bag', title: '出门清单', template: 'checklist',
+      items: [{label:'牵引绳'}, {label:'便袋'}, {label:'饮用水'}]}],
+    actions: ['startWalk', 'openDogs', 'openStats'], tabs: ['walks', 'dogs', 'settings']
+  }
+};
+const layoutButtons = document.querySelectorAll('[data-layout]');
+const actionNames = {startWalk: '开始遛狗', logWater: '记一次喝水', logPee: '随手记尿尿', openDogs: '狗狗档案', openStats: '统计'};
+const tabNames = {walks: '遛狗', footprints: '足迹', dogs: '狗狗', settings: '设置'};
+let design = 'daily';
+function drawLayout() {
+  const spec = designs[design];
+  layoutButtons.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.layout === design)));
+  const body = byID('home-example');
+  body.replaceChildren();
+  function block(label, shape, classes = '') {
+    const node = document.createElement('div');
+    node.className = ['block', shape, classes].join(' ');
+    node.textContent = label;
+    body.append(node);
+    return node;
+  }
+  for (const mod of spec.modules) {
+    switch (mod.kind) {
+    case 'todayProgressHero': {
+      const progress = block('今日散步', mod.shape);
+      const amount = document.createElement('strong');
+      amount.textContent = '43 / 60 分钟';
+      progress.append(amount, document.createElement('i'));
+      break;
+    }
+    case 'quickActions':
+      for (const action of spec.actions) {
+        const classes = action === 'startWalk' ? 'main-action' : spec.actions.length > 2 ? 'half' : '';
+        block(actionNames[action], mod.shape, 'mock-action ' + classes);
+      }
+      break;
+    case 'dogProfileMini': block('狗狗成长\n体重 8.2 公斤', mod.shape, 'half'); break;
+    case 'footprintsMini': block('足迹地图\n已探索 3 座城市', mod.shape, 'half'); break;
+    default: {
+      const card = spec.cards.find(c => c.id === mod.card);
+      block([card.title, ...card.items.map(item => '○　' + item.label)].join('\n'), mod.shape);
+    }
+    }
+  }
+  byID('tab-example').textContent = spec.tabs.map(tab => tabNames[tab]).join('　');
+  const colors = JSON.parse(byID('palette-json').textContent);
+  byID('layout-json').textContent = JSON.stringify({...colors, ...spec}, null, 2);
+}
+layoutButtons.forEach(button => button.addEventListener('click', () => {
+  design = button.dataset.layout;
+  drawLayout();
+}));
 function draw(preset) {
   const choice = presets[preset];
   const palette = {name: choice ? choice[0] : '我的配色'};
@@ -31,6 +97,7 @@ function draw(preset) {
   byID('preview').style.setProperty('--color-on-accent', onAccent);
   byID('sample-title').textContent = palette.name;
   byID('palette-json').textContent = JSON.stringify(palette);
+  drawLayout();
   const minimum = Math.min(ratio(palette.text, palette.background), ratio(palette.text, palette.card));
   byID('contrast').textContent = '正文最低对比度 ' + minimum.toFixed(2) + '∶1' + (minimum < 4.5 ? '，建议加大明暗差异' : '');
   byID('contrast').dataset.warning = String(minimum < 4.5);

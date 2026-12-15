@@ -7,14 +7,26 @@
   background: var(--color-background); color: var(--color-text);
   border-radius: 28px; padding: clamp(16px, 3vw, 32px); border: 1px solid var(--line);
 }
-.preview-title, .action-line, .swatches, .presets, .preview-card {
+.preview-title, .action-line, .swatches, .presets {
   display:flex; gap: 12px; flex-wrap: wrap; align-items:center; justify-content: space-between;
 }
 .preview-title { font-size: 20px; font-weight: 700; }
 .preview-title span { font-size: 14px; font-weight: 500; }
-.preview-card { background:var(--color-card); border-radius: 20px; margin: 20px 0; padding:16px; justify-content:center; font-size:14px; }
-.preview-card strong {font-size:17px}
-.mock-button { background: var(--color-accent); color: var(--color-on-accent); padding: 10px 16px; text-align: center; border-radius: 14px; font-weight: 650; }
+#home-example { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin:18px 0;font-size:14px }
+.block {grid-column:1/-1;padding:14px 17px;white-space:pre-line;background:var(--color-card);line-height:1.75}
+.block.half {grid-column:auto}
+.block.rounded {border-radius:18px}
+.block.chamfered {clip-path:polygon(0 15px,15px 0,100% 0,100% calc(100% - 15px),calc(100% - 15px) 100%,0 100%)}
+.block.capsule {border-radius:36px}
+.block strong {display:block;font-size:24px;line-height:1.4;margin:4px 0 10px}
+.block i {display:block;height:5px;border-radius:5px;background:linear-gradient(90deg,var(--color-accent) 72%,var(--color-background) 72%)}
+.block.mock-action {padding:10px 8px;text-align:center;font-weight:600}
+.block.main-action {color:var(--color-on-accent);background:var(--color-accent);font-weight:700;font-size:16px}
+#tab-example {text-align:center;font-size:14px;font-weight:600}
+.layout-code {max-width:100%;margin:14px 0 0}
+.layout-code pre {max-height:345px;overflow:auto}
+#preview {min-height:365px;display:flex;flex-direction:column;justify-content:space-between}
+@media(max-width:410px){.block {padding:12px}.block.half {font-size:13px;padding:10px 8px}.block.chamfered{padding-inline:16px}}
 .picker { background: white; border-radius: 22px; border: 1px solid var(--line); padding: clamp(14px, 3vw, 30px); }
 .presets,.swatches,.action-line { justify-content:flex-start; }
 button { cursor: pointer; font:inherit; border:1px solid var(--line); color:var(--accent-dark); font-weight:600; border-radius: 12px; background: white; font-size: 15px; padding:8px 14px; min-height:44px; }
