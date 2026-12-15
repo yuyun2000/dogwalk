@@ -30,6 +30,8 @@ SUPPORTED_APPEARANCES = ("system", "light", "dark")
 SUPPORTED_SURFACE_STYLES = ("warmPaper", "liquidGlass", "softElevated", "outlinedMinimal", "tintedGradient")
 SUPPORTED_TYPOGRAPHIES = ("rounded", "editorialSerif", "modernSans", "technicalMono")
 SUPPORTED_DENSITIES = ("compact", "comfortable", "spacious")
+SUPPORTED_MODULE_SHAPES = ("rounded", "square", "capsule", "chamfered")
+SUPPORTED_MODULE_STYLES = ("standard", "compact", "minimal", "hero")
 SUPPORTED_TABS = ("walks", "footprints", "dogs", "settings")
 SUPPORTED_APP_ACTIONS = (
     "startWalk",
@@ -355,6 +357,8 @@ class DogWalkRepository:
             "supportedSurfaceStyles": list(SUPPORTED_SURFACE_STYLES),
             "supportedTypographies": list(SUPPORTED_TYPOGRAPHIES),
             "supportedDensities": list(SUPPORTED_DENSITIES),
+            "supportedModuleShapes": list(SUPPORTED_MODULE_SHAPES),
+            "supportedModuleStyles": list(SUPPORTED_MODULE_STYLES),
             "supportedTabs": list(SUPPORTED_TABS),
             "supportedAppActions": list(SUPPORTED_APP_ACTIONS),
             "supportedPhoneHomeModules": list(SUPPORTED_PHONE_MODULES),
@@ -367,14 +371,14 @@ class DogWalkRepository:
                     "fields": ["customThemeName", "appearance", "surfaceStyle", "typography", "density", "cardCornerRadius(8..32)", "shadowIntensity(0..1.5)", "lightPalette", "darkPalette"],
                     "paletteFields": list(PALETTE_HEX_FIELDS),
                 },
-                "navigation_tabs": "数组，每项 {kind, enabled, customTitle?, customSymbol?}；settings 会自动保留常驻。",
-                "phone_chrome": "{homeTitle?, toolbarActions?, quickActionButtons?: [{action, title?, icon?, tintHex?, prominent?}]}",
-                "phone_home_modules": "数组，每项 {kind, enabled, customTitle?, styleVariant?, columnSpan?(1=半宽双列,2=全宽), hiddenElements?, maxItems?, customCardID?}",
+                "navigation_tabs": "数组，每项 {kind, enabled, customTitle?, customSymbol?}。walks 和 settings 常驻，隐藏的足迹和狗狗仍可从首页更多进入。",
+                "phone_chrome": "{homeTitle?, toolbarActions?, quickActionButtons?: [{action, title?, icon?, tintHex?, shape?, prominent?}]}",
+                "phone_home_modules": "数组，每项 {kind, enabled, customTitle?, styleVariant?, shape?, columnSpan?(1=半宽双列,2=全宽), hiddenElements?, maxItems?, customCardID?}。隐藏内置项时显式写 enabled=false，quickActions 及开始按钮保留。",
                 "hiddenElementsByModule": {
-                    "greetingHeader": ["headline", "subtitle", "themeBadge"],
+                    "greetingHeader": ["headline", "subtitle"],
                     "weatherPawTip": ["detail"],
                     "todayProgressHero": ["ringGauge", "avatar", "ageBadge", "walkCount", "watchBadge", "pottyPills"],
-                    "quickActions": ["startWalk", "pee", "poop"],
+                    "quickActions": ["pee", "poop"],
                     "recentWalks": ["walkerName", "photoIcon", "sourceBadge", "pottyCounts"],
                 },
                 "custom_cards": "最多 8 张原创卡片，每项 {id, template, title, subtitle?, badge?, icon?, accentHex?, backgroundHex?, progressValue?, items?: [{label, value?, icon?, done?, action?, tintHex?}]}，配合 phone_home_modules 中 kind='customCard' + customCardID 放置任意位置或双列并排。",
@@ -537,7 +541,7 @@ class DogWalkRepository:
                 if k in seen_t:
                     continue
                 seen_t.add(k)
-                entry: Dict[str, Any] = {"kind": k, "enabled": True if k == "settings" else item["enabled"]}
+                entry: Dict[str, Any] = {"kind": k, "enabled": True if k in ("walks", "settings") else item["enabled"]}
                 if isinstance(item.get("customTitle"), str) and item["customTitle"].strip():
                     entry["customTitle"] = item["customTitle"].strip()[:12]
                 sym = _validate_symbol(item.get("customSymbol"), "navigation_tabs.customSymbol")
@@ -586,6 +590,10 @@ class DogWalkRepository:
                         b_out["icon"] = sym
                     if btn.get("tintHex"):
                         b_out["tintHex"] = _validate_hex(btn["tintHex"], "quickActionButtons.tintHex")
+                    if btn.get("shape") is not None:
+                        if btn["shape"] not in SUPPORTED_MODULE_SHAPES:
+                            raise ValidationError(f"quickActionButtons[{idx}].shape 需使用已支持的形状")
+                        b_out["shape"] = btn["shape"]
                     cleaned_qbs.append(b_out)
                 chrome["quickActionButtons"] = cleaned_qbs
             base["phoneChrome"] = chrome
@@ -659,11 +667,17 @@ class DogWalkRepository:
             for item in phone_home_modules:
                 if not isinstance(item, dict) or item.get("kind") not in SUPPORTED_PHONE_MODULES or not isinstance(item.get("enabled"), bool):
                     raise ValidationError(f"phone_home_modules 包含无效项: {item}")
-                m_out: Dict[str, Any] = {"kind": item["kind"], "enabled": item["enabled"]}
+                m_out: Dict[str, Any] = {"kind": item["kind"], "enabled": item["kind"] == "quickActions" or item["enabled"]}
                 if isinstance(item.get("customTitle"), str) and item["customTitle"].strip():
                     m_out["customTitle"] = item["customTitle"].strip()[:32]
-                if isinstance(item.get("styleVariant"), str) and item["styleVariant"].strip():
-                    m_out["styleVariant"] = item["styleVariant"].strip()[:20]
+                if item.get("shape") is not None:
+                    if item["shape"] not in SUPPORTED_MODULE_SHAPES:
+                        raise ValidationError("phone_home_modules.shape 需使用已支持的形状")
+                    m_out["shape"] = item["shape"]
+                if item.get("styleVariant") is not None:
+                    if item["styleVariant"] not in SUPPORTED_MODULE_STYLES:
+                        raise ValidationError("phone_home_modules.styleVariant 需使用已支持的布局样式")
+                    m_out["styleVariant"] = item["styleVariant"]
                 if item.get("columnSpan") is not None:
                     span = item["columnSpan"]
                     if span not in (1, 2) or isinstance(span, bool):
@@ -961,7 +975,7 @@ TOOLS = [
                 "theme_tokens": {"type": "object", "description": "完整视觉 Design Tokens（customThemeName/appearance/surfaceStyle/typography/density/cardCornerRadius/shadowIntensity/lightPalette/darkPalette）"},
                 "navigation_tabs": {"type": "array", "description": "底部 Tab 栏编排 [{kind, enabled, customTitle?, customSymbol?}]"},
                 "default_tab": {"type": "string", "enum": list(SUPPORTED_TABS)},
-                "phone_chrome": {"type": "object", "description": "首页顶部标题、工具栏按钮与快捷操作区按钮自定义"},
+                "phone_chrome": {"type": "object", "description": "首页标题、更多菜单和快捷操作，可给 quickActionButtons 分别设置 shape（rounded、square、capsule、chamfered）"},
                 "custom_cards": {"type": "array", "description": "最多 8 张 Agent 原创自定义卡片（模板 note/metrics/checklist/progress/actionLauncher）"},
                 "phone_home_modules": {
                     "type": "array",
@@ -971,7 +985,8 @@ TOOLS = [
                             "kind": {"type": "string", "enum": list(SUPPORTED_PHONE_MODULES)},
                             "enabled": {"type": "boolean"},
                             "customTitle": {"type": "string"},
-                            "styleVariant": {"type": "string"},
+                            "styleVariant": {"type": "string", "enum": list(SUPPORTED_MODULE_STYLES)},
+                            "shape": {"type": "string", "enum": list(SUPPORTED_MODULE_SHAPES)},
                             "columnSpan": {"type": "integer", "enum": [1, 2]},
                             "hiddenElements": {"type": "array", "items": {"type": "string"}},
                             "maxItems": {"type": "integer", "minimum": 1, "maximum": 100},

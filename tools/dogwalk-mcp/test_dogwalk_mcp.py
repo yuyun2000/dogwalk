@@ -8,7 +8,7 @@ import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from dogwalk_mcp import DogWalkRepository, handle_request
+from dogwalk_mcp import DogWalkRepository, ValidationError, handle_request
 
 
 class DogWalkMCPTests(unittest.TestCase):
@@ -150,6 +150,33 @@ class DogWalkMCPTests(unittest.TestCase):
         written = json.loads(inbox_files[0].read_text(encoding="utf-8"))
         self.assertEqual(written["proposedBy"], "Agent")
         self.assertEqual(written["uiLayout"]["theme"], "oatLatte")
+
+    def test_dashboard_geometry_and_hidden_pages(self) -> None:
+        caps = self.repo.get_ui_layout()
+        self.assertCountEqual(caps["supportedModuleShapes"], ["rounded", "square", "capsule", "chamfered"])
+        for bad in ["oval", 1, {}]:
+            with self.assertRaises(ValidationError):
+                self.repo.propose_ui_layout(phone_home_modules=[{"kind": "quickActions", "enabled": True, "shape": bad}])
+            with self.assertRaises(ValidationError):
+                self.repo.propose_ui_layout(phone_chrome={"quickActionButtons": [{"action": "startWalk", "shape": bad}]})
+        self.assertFalse(list((self.root / "inbox").glob("*.json")))
+        self.repo.propose_ui_layout(
+            navigation_tabs=[{"kind": tab, "enabled": False} for tab in ("walks", "settings", "dogs", "footprints")],
+            phone_home_modules=[
+                {"kind": "todayProgressHero", "enabled": True, "shape": "chamfered", "styleVariant": "hero"},
+                {"kind": "quickActions", "enabled": False, "shape": "square"},
+                {"kind": "dogProfileMini", "enabled": True, "columnSpan": 1, "shape": "rounded"},
+                {"kind": "footprintsMini", "enabled": True, "columnSpan": 1},
+            ],
+            phone_chrome={"quickActionButtons": [{"action": "startWalk", "shape": "capsule", "prominent": True}]},
+        )
+        file, = (self.root / "inbox").glob("*.json")
+        spec = json.loads(file.read_text(encoding="utf-8"))["uiLayout"]
+        self.assertEqual([t["kind"] for t in spec["navigationTabs"] if t["enabled"]], ["walks", "settings"])
+        self.assertEqual([m.get("shape") for m in spec["phoneHomeModules"]], ["chamfered", "square", "rounded", None])
+        self.assertTrue(spec["phoneHomeModules"][1]["enabled"])
+        self.assertEqual(spec["phoneHomeModules"][0]["styleVariant"], "hero")
+        self.assertEqual(spec["phoneChrome"]["quickActionButtons"][0]["shape"], "capsule")
 
     def test_full_authority_ui_dsl_v2_proposal(self) -> None:
         caps = self.repo.get_ui_layout()
