@@ -799,7 +799,7 @@ struct HealthKitDisclosureView: View {
                 }
                 Section("写入的 Apple 健康（HealthKit）数据") {
                     Text("默认使用「其他训练」。活动圆环和有氧适能估算由 Apple 健康决定。")
-                    Text("• 你也可随时切换为「户外步行」，或选择「仅本机保存」完全不向 Apple 健康写入。")
+                    Text("也可选择「户外步行」或「不写入 Apple 健康」。是否通过 iCloud 同步普通遛狗记录由你单独设置。")
                 }
                 Section("隐私与数据主权承诺") {
                     Text("无需注册独立账号，不接入第三方统计 SDK。")

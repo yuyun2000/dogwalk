@@ -1242,15 +1242,15 @@ public enum HealthKitWorkoutWriteMode: String, Codable, CaseIterable, Sendable, 
 
     public var displayName: String {
         switch self {
-        case .otherProtectVO2: "其他体能训练 · 护 VO2 Max（推荐）"
-        case .outdoorWalking: "户外步行（计入步速与有氧适能）"
-        case .localOnly: "仅本机保存，不写入 Apple 健康"
+        case .otherProtectVO2: "其他体能训练（默认）"
+        case .outdoorWalking: "户外步行"
+        case .localOnly: "不写入 Apple 健康"
         }
     }
 
     public var shortName: String {
         switch self {
-        case .otherProtectVO2: "护 VO2 Max（其他训练）"
+        case .otherProtectVO2: "其他体能训练"
         case .outdoorWalking: "户外步行"
         case .localOnly: "不写 Apple 健康"
         }
@@ -1259,11 +1259,11 @@ public enum HealthKitWorkoutWriteMode: String, Codable, CaseIterable, Sendable, 
     public var explanation: String {
         switch self {
         case .otherProtectVO2:
-            "写入 Apple 健康的「其他」训练：照常闭合活动圆环、记录心率与 GPS 路线，但避免狗狗走走停停闻草皮拉低主人的有氧适能（VO2 Max）和步行配速。"
+            "经授权后，将散步作为「其他体能训练」写入 Apple 健康。活动圆环和有氧适能估算由系统决定。"
         case .outdoorWalking:
             "写入 Apple 健康的「户外步行」：适合快走遛狗或希望合并统计所有户外步行配速的场景。"
         case .localOnly:
-            "完全不写入 Apple 健康，所有轨迹与数据仅保留在「带狗去」本机数据库。"
+            "不向 Apple 健康写入训练。普通遛狗记录仍使用你的 iCloud 同步设置。"
         }
     }
 }
