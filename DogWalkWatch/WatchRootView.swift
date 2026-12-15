@@ -9,6 +9,7 @@ struct WatchRootView: View {
     @State private var showSocialSheet = false
     @State private var showStoolSheet = false
     @State private var showEndConfirmSheet = false
+    @State private var showStatusDetails = false
 
     private var themeAccent: Color {
         if let hex = manager.watchLayout.accentHex, let c = watchColor(hex: hex) {
@@ -19,7 +20,7 @@ struct WatchRootView: View {
 
     private var themeBackground: Color? {
         guard let hex = manager.watchLayout.backgroundHex else { return nil }
-        return watchColor(hex: hex)
+        return watchColor(hex: hex, background: true)
     }
 
     var body: some View {
@@ -39,11 +40,10 @@ struct WatchRootView: View {
             #if DEBUG
             if let flag = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--store-demo-watch=") }) {
                 let mode = String(flag.dropFirst("--store-demo-watch=".count))
-                switch mode {
-                case "controls": activePage = 0
-                case "active": activePage = 1
-                case "status": activePage = 2
-                default: break
+                let page: WatchPageKind? = mode == "active" ? .quickLog : WatchPageKind(rawValue: mode)
+                if let page, let index = manager.watchLayout.effectivePageOrder.firstIndex(of: page) {
+                    activePage = index
+                    showStatusDetails = page == .status && ProcessInfo.processInfo.arguments.contains("--demo-watch-details")
                 }
             }
             #endif
@@ -52,7 +52,12 @@ struct WatchRootView: View {
             if recording {
                 let maxIdx = max(0, manager.watchLayout.effectivePageOrder.count - 1)
                 activePage = min(manager.watchLayout.defaultActivePage, maxIdx)
+            } else {
+                showStatusDetails = false
             }
+        }
+        .sheet(isPresented: $showStatusDetails) {
+            statusDetails
         }
         .sheet(isPresented: $showSocialSheet) {
             List(manager.watchLayout.quickSocialTitles, id: \.self) { title in
@@ -401,23 +406,136 @@ struct WatchRootView: View {
     }
 
     private var statusPage: some View {
-        List {
-            LabeledContent("狗狗", value: manager.selectedDog.name)
-            LabeledContent("健康写入", value: manager.workoutWriteMode.shortName)
-            LabeledContent("手机联动", value: manager.isPhoneReachable ? "实时同步" : "独立录制")
-            LabeledContent("GPS 点数", value: "\(manager.routePointCount)")
-            LabeledContent("人端心率", value: manager.heartRateBPM > 0 ? "\(Int(manager.heartRateBPM)) 次/分" : "—")
+        ViewThatFits(in: .vertical) {
+            statusDashboard.fixedSize(horizontal: false, vertical: true)
+            ScrollView { statusDashboard }
         }
-        .font(.caption)
+        .padding(.horizontal, 4)
     }
 
-    private func watchColor(hex: String) -> Color? {
+    private var statusDashboard: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "pawprint.fill")
+                    .foregroundStyle(themeAccent)
+                    .accessibilityHidden(true)
+                Text(manager.selectedDog.name)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                if manager.isPaused {
+                    Image(systemName: "pause.fill")
+                        .foregroundStyle(.orange)
+                        .accessibilityLabel("已暂停")
+                }
+            }
+            .font(.headline)
+
+            let heartRate = manager.heartRateBPM > 0 ? Int(manager.heartRateBPM) : nil
+            HStack(spacing: 4) {
+                statusMetric("我的心率", symbol: "heart.fill", color: .pink,
+                             value: heartRate.map { "\($0)" } ?? "—",
+                             spokenValue: heartRate.map { "每分钟 \($0) 次" } ?? "暂无读数")
+                statusMetric("轨迹点", symbol: "location.fill", color: .mint,
+                             value: "\(manager.routePointCount)", spokenValue: "\(manager.routePointCount) 个")
+            }
+
+            Button {
+                showStatusDetails = true
+            } label: {
+                HStack(spacing: 6) {
+                    if manager.pendingTransferCount > 0 {
+                        Image(systemName: "arrow.up.circle.fill").foregroundStyle(.orange)
+                    } else if manager.isPhoneReachable {
+                        Image(systemName: "iphone").foregroundStyle(.green)
+                    } else {
+                        Image(systemName: "applewatch").foregroundStyle(themeAccent)
+                    }
+                    Text(connectionSummary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                }
+                .font(.caption.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .background(.primary.opacity(0.1), in: Capsule())
+                .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(connectionSummary)
+            .accessibilityHint("查看手机连接、待传记录和健康写入设置")
+        }
+    }
+
+    private func statusMetric(_ title: String, symbol: String, color: Color, value: String, spokenValue: String) -> some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.caption)
+                    .foregroundStyle(color)
+                Text(value)
+                    .font(.system(.title3, design: .rounded, weight: .bold))
+                    .monospacedDigit()
+            }
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+        }
+        .lineLimit(1)
+        .minimumScaleFactor(0.65)
+        .frame(maxWidth: .infinity)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue(spokenValue)
+    }
+
+    // 手机能响应即时消息，并不代表某条记录已经传送成功。
+    private var connectionSummary: String {
+        if manager.pendingTransferCount > 0 { return "待传 \(manager.pendingTransferCount) 条" }
+        return manager.isPhoneReachable ? "iPhone 已连接" : "手表记录"
+    }
+
+    private var statusDetails: some View {
+        ScrollView {
+            VStack(spacing: 8) {
+                Text(manager.isPhoneReachable ? "iPhone 已连接" : "手表记录")
+                    .font(.headline)
+                Text(manager.isPhoneReachable
+                     ? "保存本次遛狗后，手表会自动发送记录。"
+                     : "暂时联系不上 iPhone。保存后手表会自动尝试发送。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if manager.pendingTransferCount > 0 {
+                    Button("待传 \(manager.pendingTransferCount) 条 · 重试") {
+                        manager.flushPendingTransfers()
+                    }
+                    .tint(.orange)
+                }
+                Divider()
+                Text("健康写入设置")
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Text(manager.workoutWriteMode.shortName)
+                    .font(.caption.weight(.semibold))
+                Button("完成") { showStatusDetails = false }
+            }
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 4)
+        }
+    }
+
+    private func watchColor(hex: String, background: Bool = false) -> Color? {
         let cleaned = hex.trimmingCharacters(in: CharacterSet.alphanumerics.inverted)
         guard cleaned.count == 6, let value = UInt64(cleaned, radix: 16) else { return nil }
-        return Color(
-            red: Double((value >> 16) & 0xFF) / 255.0,
-            green: Double((value >> 8) & 0xFF) / 255.0,
-            blue: Double(value & 0xFF) / 255.0
-        )
+        // watchOS 使用浅色前景。按相对亮度压暗过亮的底色、提亮过暗的强调色，仅调整显示。
+        func linear(_ channel: UInt64) -> Double {
+            let c = Double(channel & 0xFF) / 255.0
+            return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4)
+        }
+        let r = linear(value >> 16), g = linear(value >> 8), b = linear(value)
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        let shade = background && luminance > 0.03 ? 0.03 / luminance : 1
+        let lift = !background && luminance < 0.20 ? (0.20 - luminance) / (1 - luminance) : 0
+        func adjusted(_ channel: Double) -> Double { channel * shade + (1 - channel) * lift }
+        return Color(.sRGBLinear, red: adjusted(r), green: adjusted(g), blue: adjusted(b))
     }
 }
