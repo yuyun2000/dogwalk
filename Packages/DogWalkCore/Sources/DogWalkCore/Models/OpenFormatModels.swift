@@ -204,6 +204,7 @@ public struct DogProfileDTO: Codable, Hashable, Identifiable, Sendable {
     public var customPuppyCapMinutes: Int?
     public var avatarFilename: String?
     public var avatarDataBase64: String?
+    public var avatarMediaPath: String?
 
     public init(
         id: UUID = UUID(),
@@ -214,7 +215,8 @@ public struct DogProfileDTO: Codable, Hashable, Identifiable, Sendable {
         customDailyGoalMinutes: Int? = nil,
         customPuppyCapMinutes: Int? = nil,
         avatarFilename: String? = nil,
-        avatarDataBase64: String? = nil
+        avatarDataBase64: String? = nil,
+        avatarMediaPath: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -225,6 +227,7 @@ public struct DogProfileDTO: Codable, Hashable, Identifiable, Sendable {
         self.customPuppyCapMinutes = customPuppyCapMinutes
         self.avatarFilename = avatarFilename
         self.avatarDataBase64 = avatarDataBase64
+        self.avatarMediaPath = avatarMediaPath
     }
 }
 
@@ -303,6 +306,7 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
     public var bounds: GeoBounds?
     public var photoAssetIDs: [String]?
     public var inlinePhotosBase64: [String]?
+    public var inlinePhotoMediaPaths: [String]?
     public var updatedAt: Date
 
     public init(
@@ -327,6 +331,7 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         bounds: GeoBounds? = nil,
         photoAssetIDs: [String]? = nil,
         inlinePhotosBase64: [String]? = nil,
+        inlinePhotoMediaPaths: [String]? = nil,
         updatedAt: Date = .now
     ) {
         self.schemaVersion = schemaVersion
@@ -350,6 +355,7 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         self.bounds = bounds
         self.photoAssetIDs = photoAssetIDs
         self.inlinePhotosBase64 = inlinePhotosBase64
+        self.inlinePhotoMediaPaths = inlinePhotoMediaPaths
         self.updatedAt = updatedAt
     }
 
@@ -364,19 +370,22 @@ public struct TripEntryDTO: Codable, Hashable, Identifiable, Sendable {
     public var text: String
     public var photoAssetIDs: [String]
     public var inlinePhotosBase64: [String]?
+    public var inlinePhotoMediaPaths: [String]?
 
     public init(
         id: UUID = UUID(),
         day: Date,
         text: String,
         photoAssetIDs: [String] = [],
-        inlinePhotosBase64: [String]? = nil
+        inlinePhotosBase64: [String]? = nil,
+        inlinePhotoMediaPaths: [String]? = nil
     ) {
         self.id = id
         self.day = day
         self.text = text
         self.photoAssetIDs = photoAssetIDs
         self.inlinePhotosBase64 = inlinePhotosBase64
+        self.inlinePhotoMediaPaths = inlinePhotoMediaPaths
     }
 }
 

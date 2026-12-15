@@ -172,7 +172,11 @@ final class CloudSyncService {
         debounceTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(800))
             guard !Task.isCancelled, let self, let context = self.modelContext else { return }
+            let migrated = LocalHealthBoundary.migrateAndEnforce(context: context)
             let removed = CloudSyncDeduplicator.deduplicateIfNeeded(context: context)
+            if migrated > 0 {
+                self.logger.info("iCloud 远端同步隔离：已将 \(migrated) 条历史健康字段/记录迁入本机专属库")
+            }
             if removed > 0 {
                 self.logger.info("iCloud 远端同步合并去重：已清理 \(removed) 条重复记录")
             }

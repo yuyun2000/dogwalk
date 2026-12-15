@@ -17,24 +17,54 @@ struct ImportReviewSheet: View {
     @State private var restoreSettings = true
     @State private var forceImportOverlaps = false
     @State private var importError: String?
+    @State private var importProgress: BackupTransferProgress?
+    @State private var importTask: Task<Void, Never>?
+
+    private var isImporting: Bool { importTask != nil }
 
     var body: some View {
         NavigationStack {
             Form {
+                if let progress = importProgress {
+                    Section("正在处理（可随时取消）") {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ProgressView(value: progress.fraction, total: 1.0)
+                            HStack {
+                                Text(progress.stageText)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Text("\(Int((progress.fraction * 100).rounded()))%")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.vertical, 4)
+                    }
+                }
+
                 Section("文件概览") {
                     LabeledContent("文件名", value: preview.sourceFilename)
                     LabeledContent("类型", value: preview.isFullBackup ? "备份恢复" : "单次 / 外部记录导入")
+                    if preview.archiveFormatVersion >= 2 {
+                        LabeledContent("格式", value: "v\(preview.archiveFormatVersion) 流式归档（按需读取媒体）")
+                    }
+                    if preview.mediaEntryCount > 0 {
+                        let sizeSuffix = preview.formattedMediaSize.map { "（\($0)）" } ?? ""
+                        LabeledContent("包含媒体", value: "\(preview.mediaEntryCount) 项\(sizeSuffix)")
+                    }
                     if preview.isFullBackup && preview.sourceFilename.contains("-of-") {
-                        Text("本次仅恢复所选分卷。请按编号逐个导入全部文件。")
+                        Text("这是 v1 分卷备份中的单卷文件。请按编号逐个导入全部文件。")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
                     LabeledContent("新增遛狗记录", value: "\(preview.newWalkCount) 条")
                     if preview.duplicateWalkCount > 0 {
-                        LabeledContent("疑似重复记录", value: "\(preview.duplicateWalkCount) 条")
+                        LabeledContent("已存在 / 疑似重复", value: "\(preview.duplicateWalkCount) 条")
                             .foregroundStyle(.secondary)
                         if !preview.isFullBackup {
                             Toggle("仍强制导入时间重叠的记录", isOn: $forceImportOverlaps)
+                                .disabled(isImporting)
                         }
                     }
                     if !preview.envelope.dogs.isEmpty {
@@ -54,8 +84,9 @@ struct ImportReviewSheet: View {
                 if preview.isFullBackup && preview.envelope.settings != nil {
                     Section {
                         Toggle("同时恢复常住地、主题布局与提醒设置", isOn: $restoreSettings)
+                            .disabled(isImporting)
                     } footer: {
-                        Text("全量备份恢复将自动保留文件内每条记录原本的狗狗、遛狗人与数据来源，不会覆写多狗归属。")
+                        Text("全量备份恢复将自动保留文件内每条记录原本的狗狗、遛狗人与数据来源，不会覆写多狗归属；Apple 健康补录与心率将严格恢复至本机健康隔离区，不上传 iCloud。")
                     }
                 }
 
@@ -67,6 +98,7 @@ struct ImportReviewSheet: View {
                                 Text(w.name).tag(Optional(w.id))
                             }
                         }
+                        .disabled(isImporting)
 
                         ForEach(dogs) { dog in
                             Button {
@@ -84,6 +116,7 @@ struct ImportReviewSheet: View {
                                     }
                                 }
                             }
+                            .disabled(isImporting)
                         }
                     } header: {
                         Text("指定归属（留空则保留文件内原始归属）")
@@ -94,11 +127,16 @@ struct ImportReviewSheet: View {
             }
             .navigationTitle(preview.isFullBackup ? "恢复备份确认" : "导入确认")
             .navigationBarTitleDisplayMode(.inline)
+            .interactiveDismissDisabled(isImporting)
             .onAppear {
                 // 多犬家庭由用户选择，避免把外部记录默认分配给第一只。
                 if preview.needsDogAssignment, dogs.count == 1, let firstDog = dogs.first {
                     selectedDogIDs = [firstDog.id]
                 }
+            }
+            .onDisappear {
+                importTask?.cancel()
+                importTask = nil
             }
             .alert("导入失败", isPresented: Binding(
                 get: { importError != nil },
@@ -109,29 +147,68 @@ struct ImportReviewSheet: View {
                 Text(importError ?? "")
             }
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(preview.isFullBackup ? "确认恢复" : "确认导入") {
-                        let overrideWalker = preview.isFullBackup ? nil : walkers.first { $0.id == selectedWalkerID }
-                        let overrideDogs: [UUID]? = (preview.isFullBackup || selectedDogIDs.isEmpty) ? nil : Array(selectedDogIDs)
-                        do {
-                            let count = try TransferImportExportService.commitImport(
-                                envelope: preview.envelope,
-                                overrideDogIDs: overrideDogs,
-                                overrideWalker: overrideWalker,
-                                restoreSettings: preview.isFullBackup && restoreSettings,
-                                forceImportTimeOverlaps: forceImportOverlaps,
-                                context: context
-                            )
-                            session.statusBanner = preview.isFullBackup ? "已恢复这个文件，新增 \(count) 条遛狗记录" : "已导入 \(count) 条新遛狗记录"
-                            session.afterDataChanged(context: context)
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(isImporting ? "取消恢复" : "取消") {
+                        if let task = importTask {
+                            task.cancel()
+                        } else {
                             dismiss()
-                        } catch {
-                            importError = "写入数据库失败：\(error.localizedDescription)"
                         }
                     }
-                    .fontWeight(.semibold)
                 }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(preview.isFullBackup ? "确认恢复" : "确认导入") {
+                        startAsyncImport()
+                    }
+                    .fontWeight(.semibold)
+                    .disabled(isImporting)
+                }
+            }
+        }
+    }
+
+    private func startAsyncImport() {
+        let overrideWalker = preview.isFullBackup ? nil : walkers.first { $0.id == selectedWalkerID }
+        let overrideDogs: [UUID]? = (preview.isFullBackup || selectedDogIDs.isEmpty) ? nil : Array(selectedDogIDs)
+        let shouldRestoreSettings = preview.isFullBackup && restoreSettings
+        let forceOverlaps = forceImportOverlaps
+        let container = context.container
+
+        importProgress = BackupTransferProgress(fraction: 0.01, stageText: "准备开始…")
+        importTask = Task {
+            defer {
+                importTask = nil
+            }
+            do {
+                let outcome = try await TransferImportExportService.commitImportAsync(
+                    preview: preview,
+                    overrideDogIDs: overrideDogs,
+                    overrideWalkerID: overrideWalker?.id,
+                    overrideWalkerName: overrideWalker?.name,
+                    restoreSettings: shouldRestoreSettings,
+                    forceImportTimeOverlaps: forceOverlaps,
+                    container: container
+                ) { progress in
+                    self.importProgress = progress
+                }
+                session.afterDataChanged(context: context)
+                if outcome.cancelled {
+                    session.statusBanner = outcome.importedWalkIDs.isEmpty
+                        ? "已取消恢复"
+                        : "已取消恢复（已完成 \(outcome.importedWalkIDs.count) 条，再次导入同文件将自动续传）"
+                } else {
+                    session.statusBanner = preview.isFullBackup
+                        ? "已恢复这个备份，新增 \(outcome.importedWalkIDs.count) 条遛狗记录"
+                        : "已导入 \(outcome.importedWalkIDs.count) 条新遛狗记录"
+                }
+                dismiss()
+            } catch is CancellationError {
+                session.afterDataChanged(context: context)
+                session.statusBanner = "已取消恢复"
+                dismiss()
+            } catch {
+                importProgress = nil
+                importError = "写入数据库失败：\(error.localizedDescription)"
             }
         }
     }

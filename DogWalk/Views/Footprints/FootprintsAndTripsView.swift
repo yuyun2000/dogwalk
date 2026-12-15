@@ -20,6 +20,7 @@ struct FootprintsAndTripsView: View {
     @Environment(WalkSessionManager.self) private var session
 
     @Query(sort: \WalkEntity.startDate, order: .reverse) private var walks: [WalkEntity]
+    @Query(sort: \LocalHealthWalkEntity.startDate, order: .reverse) private var localHealthWalks: [LocalHealthWalkEntity]
     @Query(sort: \TripEntity.startDate, order: .reverse) private var trips: [TripEntity]
 
     @State private var mode: Mode = .footprints
@@ -45,8 +46,9 @@ struct FootprintsAndTripsView: View {
 
     private var refreshKey: String {
         let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
+        let latestLocal = localHealthWalks.first?.updatedAt.timeIntervalSince1970 ?? 0
         let latestTrip = trips.first?.updatedAt.timeIntervalSince1970 ?? 0
-        return "\(walks.count)-\(latestWalk)-\(trips.count)-\(latestTrip)-\(homeCoordKey)-\(settings.tripDistanceThresholdKm)"
+        return "\(walks.count)-\(latestWalk)-\(localHealthWalks.count)-\(latestLocal)-\(trips.count)-\(latestTrip)-\(homeCoordKey)-\(settings.tripDistanceThresholdKm)"
     }
 
     var body: some View {
@@ -90,7 +92,7 @@ struct FootprintsAndTripsView: View {
                 }
             }
             .task(id: refreshKey) {
-                let summaries = walks.map { $0.toSummaryDTO() }
+                let summaries = walks.map { $0.toSummaryDTO() } + localHealthWalks.map { $0.toSummaryDTO() }
                 cachedClusters = PlaceClusterEngine.cluster(walks: summaries)
                 cachedTripSuggestions = PlaceClusterEngine.detectTripSuggestions(
                     walks: summaries,
@@ -109,6 +111,18 @@ struct FootprintsAndTripsView: View {
                         ))
                     }
                     if lines.count >= 60 { break }
+                }
+                if lines.count < 60 {
+                    for localWalk in localHealthWalks where localWalk.hasRoute {
+                        let sampled = GeoMath.downsample(points: localWalk.routePoints, maxPoints: 80)
+                        if sampled.count > 1 {
+                            lines.append(CachedWalkPolyline(
+                                id: localWalk.id,
+                                coords: sampled.map(\.mapDisplayCoordinate)
+                            ))
+                        }
+                        if lines.count >= 60 { break }
+                    }
                 }
                 cachedPolylines = lines
                 if !hasAppliedInitialCamera {
@@ -317,6 +331,12 @@ struct FootprintsAndTripsView: View {
                     if locating, status != .notDetermined { requestNearby() }
                 }
                 .onChange(of: session.latestLocation) { _, _ in showNearbyIfReady() }
+                .onChange(of: session.lastLocationErrorDate) { _, _ in
+                    if locating {
+                        locating = false
+                        locationMessage = "暂时无法定位，请检查定位权限或稍后再试。"
+                    }
+                }
                 .task(id: locating && session.locationAuthStatus != .notDetermined) {
                     guard locating, session.locationAuthStatus != .notDetermined else { return }
                     try? await Task.sleep(for: .seconds(12))
@@ -520,13 +540,13 @@ struct FootprintsAndTripsView: View {
 private struct PlaceSocialRecap: View {
     let place: PlaceCluster
     let palette: DogWalkThemePalette
-    @Query(filter: #Predicate<WalkEventEntity> { $0.typeRaw == "social" && $0.walkID != nil })
-    private var events: [WalkEventEntity]
+    @Query private var allEvents: [WalkEventEntity]
     @Query private var items: [SocialItemEntity]
     @Query private var dogs: [DogEntity]
 
     var body: some View {
-        let nearby = PlaceClusterEngine.recentSocialEvents(for: place, events: events.map { $0.toDTO() })
+        let socialEvents = allEvents.filter { $0.typeRaw == "social" && $0.walkID != nil }
+        let nearby = PlaceClusterEngine.recentSocialEvents(for: place, events: socialEvents.map { $0.toDTO() })
         if !nearby.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text("\(place.title) · 最近的社会化接触")
@@ -536,7 +556,9 @@ private struct PlaceSocialRecap: View {
                     .foregroundStyle(palette.secondaryText)
                 ForEach(nearby) { event in
                     let title = items.first { $0.id == event.socialItemID }?.title ?? event.note ?? "社会化接触"
-                    let dog = dogs.first { $0.id == event.dogID }?.name
+                    let dog: String? = event.dogID.map { id in
+                        dogs.first { $0.id == id }?.name ?? "历史档案"
+                    }
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(title).font(.subheadline).lineLimit(2)

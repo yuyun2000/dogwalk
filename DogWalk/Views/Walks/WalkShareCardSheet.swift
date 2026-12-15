@@ -1,4 +1,5 @@
 import DogWalkCore
+import SwiftData
 import SwiftUI
 
 /// 3:4 散步日记分享卡片（支持一键「隐藏真实位置 / 抽象轨迹」，防朋友圈与小红书泄露住址）。
@@ -18,6 +19,7 @@ struct WalkShareCardSheet: View {
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
     @Environment(AppSettingsStore.self) private var settings
 
     @State private var cardTheme: CardTheme = .warmPaper
@@ -70,7 +72,9 @@ struct WalkShareCardSheet: View {
     }
 
     private var coverPhotoData: Data? {
-        walk.inlinePhotoDatas.first ?? dogs.first { walk.dogIDs.contains($0.id) }?.avatarData
+        MediaPhotoStore.firstPhotoData(ownerKind: MediaPhotoEntity.walkOwnerKind, ownerID: walk.id, in: context)
+            ?? walk.inlinePhotoDatas.first
+            ?? dogs.first { walk.dogIDs.contains($0.id) }?.avatarData
     }
 
     /// 隐私裁切后的轨迹点：先裁家附近隐私区，再至少裁去起终点各 150m（或 15%），确保社交分享不暴露精确住址。

@@ -218,7 +218,11 @@ struct GetTodayWalkSummaryIntent: AppIntent {
 
         let startOfDay = ChineseFormat.calendar.startOfDay(for: .now)
         let allWalks = (try? context.fetch(FetchDescriptor<WalkEntity>())) ?? []
+        let allLocalHealthWalks = (try? context.fetch(FetchDescriptor<LocalHealthWalkEntity>())) ?? []
         let walks = allWalks.filter { w in
+            w.startDate >= startOfDay && DogRecordScope(targetID).includes(walkDogIDs: w.dogIDs)
+        }
+        let localWalks = allLocalHealthWalks.filter { w in
             w.startDate >= startOfDay && DogRecordScope(targetID).includes(walkDogIDs: w.dogIDs)
         }
         let events = (try? context.fetch(FetchDescriptor<WalkEventEntity>())) ?? []
@@ -226,13 +230,14 @@ struct GetTodayWalkSummaryIntent: AppIntent {
             .filter { $0.type == .poop && DogRecordScope(targetID).includes(eventDogID: $0.dogID) }
             .max(by: { $0.timestamp < $1.timestamp })?.timestamp
 
-        let totalSec = walks.reduce(0) { $0 + $1.activeSeconds }
-        let totalDist = walks.reduce(0.0) { $0 + $1.distanceMeters }
+        let totalSec = walks.reduce(0) { $0 + $1.activeSeconds } + localWalks.reduce(0) { $0 + $1.activeSeconds }
+        let totalDist = walks.reduce(0.0) { $0 + $1.distanceMeters } + localWalks.reduce(0.0) { $0 + $1.distanceMeters }
+        let totalCount = walks.count + localWalks.count
         let name = target?.name ?? "狗狗"
         let goalText = guide.map { "今日建议约 \($0.dailyGoalMinutes) 分钟" } ?? ""
         let poopText = lastPoop.map { "上次便便在 \(ChineseFormat.elapsedSince($0))" } ?? "暂无便便记录"
 
-        let summary = "今天带 \(name) 遛了 \(walks.count) 次，共 \(ChineseFormat.duration(TimeInterval(totalSec)))（\(ChineseFormat.distance(totalDist))）。\(goalText)；\(poopText)。"
+        let summary = "今天带 \(name) 遛了 \(totalCount) 次，共 \(ChineseFormat.duration(TimeInterval(totalSec)))（\(ChineseFormat.distance(totalDist))）。\(goalText)；\(poopText)。"
         return .result(value: summary, dialog: "\(summary)")
     }
 }

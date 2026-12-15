@@ -20,12 +20,12 @@ struct WalksHomeView: View {
 
     @Query(sort: \DogEntity.createdAt) private var dogs: [DogEntity]
     @Query(sort: \WalkEntity.startDate, order: .reverse) private var walks: [WalkEntity]
+    @Query(sort: \LocalHealthWalkEntity.startDate, order: .reverse) private var localHealthWalks: [LocalHealthWalkEntity]
     @Query(sort: \WalkEventEntity.timestamp, order: .reverse) private var allEvents: [WalkEventEntity]
     @Query(sort: \WeightEntryEntity.date) private var allWeights: [WeightEntryEntity]
     @Query(sort: \SocialItemEntity.sortOrder) private var socialItems: [SocialItemEntity]
     @Query(sort: \SocialExposureEntity.date, order: .reverse) private var allExposures: [SocialExposureEntity]
 
-    @AppStorage("walks.showFullHome") private var showFullHome = false
     @State private var firstDogName = ""
     @State private var showPoopPickerSheet = false
     @State private var showManualWalkSheet = false
@@ -46,7 +46,7 @@ struct WalksHomeView: View {
     }
 
     private var simpleHome: Bool {
-        !showFullHome && settings.uiLayout.supportsSimpleHome
+        !settings.showFullHome && settings.uiLayout.supportsSimpleHome
     }
 
     private var activeDog: DogEntity? {
@@ -70,8 +70,17 @@ struct WalksHomeView: View {
         return walks.filter { $0.startDate >= startOfDay && matchesActiveDog($0) }
     }
 
+    private var todayLocalHealthWalks: [LocalHealthWalkEntity] {
+        let startOfDay = ChineseFormat.calendar.startOfDay(for: .now)
+        return localHealthWalks.filter { $0.startDate >= startOfDay && DogRecordScope(activeDog?.id).includes(walkDogIDs: $0.dogIDs) }
+    }
+
+    private var todayWalkCount: Int {
+        todayWalks.count + todayLocalHealthWalks.count
+    }
+
     private var todayActiveMinutes: Int {
-        todayWalks.reduce(0) { $0 + $1.activeSeconds } / 60
+        (todayWalks.reduce(0) { $0 + $1.activeSeconds } + todayLocalHealthWalks.reduce(0) { $0 + $1.activeSeconds }) / 60
     }
 
     private var todayStandaloneEvents: [WalkEventEntity] {
@@ -92,7 +101,7 @@ struct WalksHomeView: View {
     }
 
     private var customCardsByID: [String: AgentCustomCardSpec] {
-        Dictionary(uniqueKeysWithValues: (settings.uiLayout.customCards ?? []).map { ($0.id, $0) })
+        Dictionary((settings.uiLayout.customCards ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
     }
 
     /// 将启用模块按 `columnSpan` 打包为单列行与双列并排行（相邻两个 `columnSpan == 1` 自动横向并排）。
@@ -130,7 +139,7 @@ struct WalksHomeView: View {
         case .weeklyOverviewMini:
             return !simpleHome || cachedWeeklyReport.totalWalks > 0
         case .recentWalks:
-            return !simpleHome || !walks.isEmpty
+            return !simpleHome || !walks.isEmpty || !localHealthWalks.isEmpty
         case .weatherPawTip:
             return settings.weatherTipEnabled && (!simpleHome || hasWeatherCoord)
         case .agentBriefing:
@@ -154,8 +163,9 @@ struct WalksHomeView: View {
 
     private var reportRefreshKey: String {
         let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
+        let latestLocal = localHealthWalks.first?.updatedAt.timeIntervalSince1970 ?? 0
         let latestEvent = allEvents.first?.id.uuidString ?? "none"
-        return "\(walks.count)-\(latestWalk)-\(allEvents.count)-\(latestEvent)-\(activeDog?.id.uuidString ?? "none")-\(dogs.count)"
+        return "\(walks.count)-\(latestWalk)-\(localHealthWalks.count)-\(latestLocal)-\(allEvents.count)-\(latestEvent)-\(activeDog?.id.uuidString ?? "none")-\(dogs.count)"
     }
 
     private var weatherRefreshKey: String {
@@ -253,7 +263,7 @@ struct WalksHomeView: View {
                     settings.selectedDogID = first.id
                 }
                 cachedWeeklyReport = WalkAnalyticsEngine.buildReport(
-                    walks: walks.map { $0.toSummaryDTO() },
+                    walks: walks.map { $0.toSummaryDTO() } + localHealthWalks.map { $0.toSummaryDTO() },
                     events: allEvents.map { $0.toDTO() },
                     dogID: activeDog?.id,
                     period: .week
@@ -307,7 +317,10 @@ struct WalksHomeView: View {
                         Button(act.defaultTitle, systemImage: act.defaultSymbol) { performAgentAction(act) }
                     }
                     Divider()
-                    Toggle("完整首页", isOn: $showFullHome)
+                    Toggle("完整首页", isOn: Binding(
+                        get: { settings.showFullHome },
+                        set: { settings.showFullHome = $0 }
+                    ))
                 } label: {
                     Label("更多", systemImage: "ellipsis.circle")
                 }
@@ -673,7 +686,7 @@ struct WalksHomeView: View {
 
                     HStack(spacing: 8) {
                         if !config.isElementHidden("walkCount") {
-                            Text("今日 \(todayWalks.count) 次 · \(todayActiveMinutes) 分钟")
+                            Text("今日 \(todayWalkCount) 次 · \(todayActiveMinutes) 分钟")
                                 .font(.caption.weight(.semibold))
                                 .foregroundStyle(palette.primaryText)
                         }
@@ -1221,11 +1234,29 @@ struct WalksHomeView: View {
 
     private func recentWalksSection(_ config: PhoneHomeModuleConfig) -> some View {
         let groupedEvents = eventsByWalkID
-        let displayedWalks: [WalkEntity] = {
-            if let maxCount = config.maxItems {
-                return Array(walks.prefix(maxCount))
+        enum TimelineItem: Identifiable {
+            case synced(WalkEntity)
+            case localHealth(LocalHealthWalkEntity)
+            var id: UUID {
+                switch self {
+                case .synced(let w): w.id
+                case .localHealth(let lw): lw.id
+                }
             }
-            return walks
+            var startDate: Date {
+                switch self {
+                case .synced(let w): w.startDate
+                case .localHealth(let lw): lw.startDate
+                }
+            }
+        }
+        let merged = (walks.map(TimelineItem.synced) + localHealthWalks.map(TimelineItem.localHealth))
+            .sorted { $0.startDate > $1.startDate }
+        let displayedItems: [TimelineItem] = {
+            if let maxCount = config.maxItems {
+                return Array(merged.prefix(maxCount))
+            }
+            return merged
         }()
 
         return VStack(alignment: .leading, spacing: 10) {
@@ -1234,13 +1265,13 @@ struct WalksHomeView: View {
                     .font(.headline)
                     .foregroundStyle(palette.primaryText)
                 Spacer()
-                Text("共 \(walks.count) 次")
+                Text("共 \(merged.count) 次")
                     .font(.caption)
                     .foregroundStyle(palette.secondaryText)
             }
             .padding(.top, 4)
 
-            if walks.isEmpty {
+            if merged.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "pawprint.fill")
                         .font(.largeTitle)
@@ -1259,19 +1290,33 @@ struct WalksHomeView: View {
                 .warmCard(palette, padding: 8)
             } else {
                 LazyVStack(spacing: 10) {
-                    ForEach(displayedWalks) { walk in
-                        NavigationLink {
-                            WalkDetailView(walk: walk)
-                        } label: {
-                            WalkTimelineRow(
-                                walk: walk,
-                                events: groupedEvents[walk.id] ?? [],
-                                dogs: dogs,
-                                palette: palette,
-                                hiddenElements: Set(config.hiddenElements ?? [])
-                            )
+                    ForEach(displayedItems) { item in
+                        switch item {
+                        case .synced(let walk):
+                            NavigationLink {
+                                WalkDetailView(walk: walk)
+                            } label: {
+                                WalkTimelineRow(
+                                    walk: walk,
+                                    events: groupedEvents[walk.id] ?? [],
+                                    dogs: dogs,
+                                    palette: palette,
+                                    hiddenElements: Set(config.hiddenElements ?? [])
+                                )
+                            }
+                            .buttonStyle(.plain)
+                        case .localHealth(let localWalk):
+                            NavigationLink {
+                                LocalHealthWalkDetailView(walk: localWalk)
+                            } label: {
+                                LocalHealthWalkTimelineRow(
+                                    walk: localWalk,
+                                    dogs: dogs,
+                                    palette: palette
+                                )
+                            }
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
                 }
             }
@@ -1370,6 +1415,46 @@ struct WalkTimelineRow: View {
                             .foregroundStyle(.brown)
                     }
                 }
+                Spacer()
+                Image(systemName: "chevron.right")
+                    .font(.caption2)
+                    .foregroundStyle(palette.secondaryText.opacity(0.6))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(palette.secondaryText)
+        }
+        .warmCard(palette, padding: 14)
+    }
+}
+
+struct LocalHealthWalkTimelineRow: View {
+    let walk: LocalHealthWalkEntity
+    let dogs: [DogEntity]
+    let palette: DogWalkThemePalette
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(walk.placeName?.isEmpty == false ? walk.placeName! : (walk.cityName ?? "Apple 健康补录"))
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(palette.primaryText)
+                    Text([ChineseFormat.dateTime(walk.startDate), walk.participantNames(in: dogs), walk.walkerName].joined(separator: " · "))
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                }
+                Spacer()
+                Label("仅本机 · 健康", systemImage: "lock.shield.fill")
+                    .font(.caption2.weight(.medium))
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(palette.innerChip, in: Capsule())
+                    .foregroundStyle(palette.secondaryText)
+            }
+
+            HStack(spacing: 16) {
+                Label(ChineseFormat.duration(TimeInterval(walk.activeSeconds)), systemImage: "clock")
+                Label(ChineseFormat.distance(walk.distanceMeters), systemImage: "figure.walk")
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.caption2)

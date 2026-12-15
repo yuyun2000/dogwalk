@@ -8,9 +8,16 @@ public enum QuickStartProfile {
 }
 
 public extension AgentUILayoutSpec {
-    /// Keep explicit layouts intact, including custom action bars.
+    /// Keep explicit layouts and custom AI themes intact, including custom action bars and tokens.
     var supportsSimpleHome: Bool {
-        phoneHomeModules == Self.defaultPhoneModules && phoneChrome == nil && customGreeting == nil &&
-        (customCards ?? []).isEmpty && agentBriefing == nil
+        theme == .sunlitMeadow &&
+        themeTokens == nil &&
+        customAccentHex == nil &&
+        designedBy == nil &&
+        phoneHomeModules == Self.defaultPhoneModules &&
+        phoneChrome == nil &&
+        customGreeting == nil &&
+        (customCards ?? []).isEmpty &&
+        agentBriefing == nil
     }
 }

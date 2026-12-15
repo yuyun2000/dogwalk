@@ -82,10 +82,12 @@ struct DogWalkApp: App {
             return
         }
 
-        do {
-            pendingImportPreview = try TransferImportExportService.parseImportFile(url: url, context: container.mainContext)
-        } catch {
-            openURLError = error.localizedDescription
+        Task {
+            do {
+                pendingImportPreview = try await TransferImportExportService.parseImportFileAsync(url: url, container: container)
+            } catch {
+                openURLError = error.localizedDescription
+            }
         }
     }
 }

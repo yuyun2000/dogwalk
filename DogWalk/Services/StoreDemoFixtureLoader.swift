@@ -125,6 +125,7 @@ enum StoreDemoFixtureLoader {
         settings.poopOverdueReminderEnabled = true
         settings.poopOverdueHours = 14
         settings.hkWriteMode = .otherProtectVO2
+        settings.showFullHome = true
 
         if requestedTheme == "matcha" {
             let aiLayout = AgentUILayoutSpec(
@@ -268,7 +269,7 @@ enum StoreDemoFixtureLoader {
                 endDate: end,
                 activeSeconds: spec.durationMin * 60,
                 distanceMeters: spec.distanceMeters,
-                averageHeartRate: spec.heartRate,
+                averageHeartRate: nil,
                 source: spec.source,
                 walkerID: spec.walker.id,
                 walkerName: spec.walker.name,
@@ -281,6 +282,7 @@ enum StoreDemoFixtureLoader {
                 updatedAt: end
             )
             context.insert(walk)
+            LocalHealthBoundary.upsertLink(walkID: walkID, averageHeartRate: spec.heartRate, in: context)
 
             let primaryDog = spec.dogs.first ?? migaoID
             for i in 0..<spec.peeCount {

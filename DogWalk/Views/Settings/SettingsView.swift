@@ -486,7 +486,7 @@ struct HealthKitSettingsView: View {
             }
 
             Section("历史补录与隐私边界") {
-                Text("补录的路线、心率等信息会进入散步记录。若希望仅存本机，请先关闭 iCloud 自动同步和 Agent 目录同步，重启应用再补录。")
+                Text("从 Apple 健康补录的历史训练与手表读取的人端心率/训练标识均存放在独立的本机专属健康存储区，永不写入 iCloud（CloudKit）同步库，也不导出至 Agent 目录。")
                     .font(.footnote)
                     .foregroundStyle(.secondary)
                 Button {
@@ -534,6 +534,10 @@ struct DataAndWalkersSettingsView: View {
     @State private var showImportFilePicker = false
     @State private var backupURLs: [URL] = []
     @State private var includeBackupMedia = true
+    @State private var exportProgress: BackupTransferProgress?
+    @State private var exportTask: Task<Void, Never>?
+    @State private var isParsingImport = false
+    @State private var parseTask: Task<Void, Never>?
     @State private var infoMessage: String?
 
     var body: some View {
@@ -586,21 +590,44 @@ struct DataAndWalkersSettingsView: View {
                 Button {
                     showImportFilePicker = true
                 } label: {
-                    Label("导入 .dogwalk 或 GPX 文件", systemImage: "tray.and.arrow.down")
+                    HStack {
+                        Label("导入 .dogwalk 或 GPX 文件", systemImage: "tray.and.arrow.down")
+                        Spacer()
+                        if isParsingImport {
+                            ProgressView()
+                        }
+                    }
                 }
+                .disabled(isParsingImport || exportTask != nil)
 
                 Toggle("包含照片与头像", isOn: $includeBackupMedia)
-                    .onChange(of: includeBackupMedia) { _, _ in backupURLs = [] }
-
-                Button {
-                    backupURLs = []
-                    do {
-                        backupURLs = try TransferImportExportService.exportBackupVolumes(context: context, includeMedia: includeBackupMedia)
-                    } catch {
-                        infoMessage = "导出失败：\(error.localizedDescription)"
+                    .disabled(exportTask != nil)
+                    .onChange(of: includeBackupMedia) { _, _ in
+                        cleanupBackupFiles()
                     }
-                } label: {
-                    Label(includeBackupMedia ? "生成完整备份" : "生成无图备份", systemImage: "externaldrive.badge.plus")
+
+                if let progress = exportProgress {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ProgressView(value: progress.fraction, total: 1.0)
+                        HStack {
+                            Text(progress.stageText)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Button("取消", role: .destructive) {
+                                exportTask?.cancel()
+                            }
+                            .font(.caption)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                } else {
+                    Button {
+                        startStreamingExport()
+                    } label: {
+                        Label(includeBackupMedia ? "生成完整备份（流式 v2）" : "生成无图备份", systemImage: "externaldrive.badge.plus")
+                    }
+                    .disabled(isParsingImport)
                 }
 
                 if !backupURLs.isEmpty {
@@ -608,16 +635,12 @@ struct DataAndWalkersSettingsView: View {
                         Label(backupURLs.count == 1 ? "保存或分享备份文件" : "一起保存全部 \(backupURLs.count) 个文件", systemImage: "square.and.arrow.up")
                             .foregroundStyle(Color.accentColor)
                     }
-                    if backupURLs.count > 1 {
-                        Text("已自动分卷。请保存全部文件，恢复时按编号逐个导入，直到最后一卷。")
-                            .font(.footnote)
-                    }
                 }
             } header: {
                 Text("离线备份与导入")
             } footer: {
                 Text(includeBackupMedia
-                     ? "备份未加密，可能含精确路线、健康数据和照片，请妥善保管。大备份自动分卷，每卷不超过 128 MiB。"
+                     ? "新版 v2 流式 .dogwalk 备份将照片以原始二进制分离存储，大幅降低导出与恢复时的内存峰值，并向下兼容历史 v1 分卷备份与 GPX。备份文件未加密，可能含精确路线、健康数据与照片，请妥善保管。"
                      : "无图备份仍可能含精确路线和健康数据，文件未加密。请另存照片和头像。")
             }
         }
@@ -626,16 +649,34 @@ struct DataAndWalkersSettingsView: View {
         .task {
             await cloudSync.refreshAccountStatus()
         }
+        .onDisappear {
+            exportTask?.cancel()
+            exportTask = nil
+            parseTask?.cancel()
+            parseTask = nil
+        }
         .fileImporter(
             isPresented: $showImportFilePicker,
             allowedContentTypes: [.json, .xml, UTType(filenameExtension: "dogwalk") ?? .data, UTType(filenameExtension: "gpx") ?? .xml],
             allowsMultipleSelection: false
         ) { result in
             if case let .success(urls) = result, let url = urls.first {
-                do {
-                    pendingImportPreview = try TransferImportExportService.parseImportFile(url: url, context: context)
-                } catch {
-                    infoMessage = "导入失败：\(error.localizedDescription)"
+                parseTask?.cancel()
+                isParsingImport = true
+                let container = context.container
+                parseTask = Task {
+                    defer {
+                        isParsingImport = false
+                        parseTask = nil
+                    }
+                    do {
+                        let summary = try await TransferImportExportService.parseImportFileAsync(url: url, container: container)
+                        pendingImportPreview = summary
+                    } catch is CancellationError {
+                        return
+                    } catch {
+                        infoMessage = "导入失败：\(error.localizedDescription)"
+                    }
                 }
             }
         }
@@ -646,6 +687,46 @@ struct DataAndWalkersSettingsView: View {
             Button("好的", role: .cancel) {}
         } message: {
             Text(infoMessage ?? "")
+        }
+    }
+
+    private func cleanupBackupFiles() {
+        let oldDirs = Set(backupURLs.map { $0.deletingLastPathComponent() })
+        backupURLs = []
+        let tempRoot = FileManager.default.temporaryDirectory.standardizedFileURL.path
+        for dir in oldDirs {
+            let path = dir.standardizedFileURL.path
+            if path.hasPrefix(tempRoot), path != tempRoot {
+                try? FileManager.default.removeItem(at: dir)
+            }
+        }
+    }
+
+    private func startStreamingExport() {
+        cleanupBackupFiles()
+        let container = context.container
+        let snapshot = settings.exportBackupSettings()
+        let includeMedia = includeBackupMedia
+        exportProgress = BackupTransferProgress(fraction: 0.01, stageText: "准备导出…")
+        exportTask = Task {
+            defer {
+                exportTask = nil
+                exportProgress = nil
+            }
+            do {
+                let url = try await TransferImportExportService.exportStreamingBackupAsync(
+                    container: container,
+                    settingsSnapshot: snapshot,
+                    includeMedia: includeMedia
+                ) { progress in
+                    self.exportProgress = progress
+                }
+                backupURLs = [url]
+            } catch is CancellationError {
+                infoMessage = "已取消备份生成。"
+            } catch {
+                infoMessage = "导出失败：\(error.localizedDescription)"
+            }
         }
     }
 }
@@ -667,7 +748,7 @@ struct PrivacyPolicyView: View {
                     Text("• 出门天气提示（可选）：若开启天气提示，App 仅将常住地或当前位置粗化至约 1.1 公里精度（小数点后 2 位），直接向 Apple WeatherKit 请求实时气温与天气，不经过开发者或第三方广告服务器。关闭开关后不再发起任何天气请求。")
                 }
                 Section("3. Apple 健康（HealthKit）") {
-                    Text("• 仅在你主动授权后读取/写入体能训练、路线与人端心率。补录和手表传回的健康信息可能随散步记录保存在已启用同步的资料库中。")
+                    Text("• 仅在你主动授权后读取/写入体能训练、路线与人端心率。所有从 Apple 健康读取的数据（包括补录的历史训练、路线、训练标识与人端心率）均隔离在独立的本机专属健康存储区，不上传至 iCloud（CloudKit）、不纳入系统云备份、不写入 Agent 目录，也绝不用于广告、画像或营销。")
                 }
                 Section("4. AI 定制与 Agent 开放目录（可选）") {
                     Text("• 你可以通过「复制提示词 → 粘贴纯 JSON」方式借助任意外部 AI 定制界面与布局，App 不直连任何大模型服务器，也不向外部发送你的健康或位置数据；若你手动将内容粘贴给第三方 AI，请自行确认对方隐私政策。")
@@ -716,7 +797,7 @@ struct HealthKitDisclosureView: View {
                 }
                 Section("隐私与数据主权承诺") {
                     Text("• 本 App 不包含任何账号体系、云端后端或第三方统计 SDK。")
-                    Text("• 补录和手表传回的健康信息与散步记录共用资料库。请留意 iCloud 同步和导出设置。")
+                    Text("• 从 Apple 健康读取的数据（含历史补录训练、路线、训练标识与人端心率）严格存储在独立于 CloudKit 之外的本机专属健康存储区，绝不上传至 iCloud、开发者服务器或 Agent 目录，仅在用户主动导出离线备份文件时包含以供本机换机恢复。")
                 }
             }
             .font(.subheadline)
@@ -743,12 +824,17 @@ struct HealthKitImportSheet: View {
     @Query(sort: \DogEntity.createdAt) private var dogs: [DogEntity]
     @Query(sort: \WalkerEntity.createdAt) private var walkers: [WalkerEntity]
     @Query private var existingWalks: [WalkEntity]
+    @Query private var localHealthLinks: [LocalHealthLinkEntity]
+    @Query private var localHealthWalks: [LocalHealthWalkEntity]
 
     @State private var importingWorkoutID: UUID?
     @State private var importError: String?
 
     private var existingHKIDs: Set<UUID> {
-        Set(existingWalks.compactMap(\.hkWorkoutID))
+        var ids = Set(existingWalks.compactMap(\.hkWorkoutID))
+        ids.formUnion(localHealthLinks.compactMap(\.hkWorkoutID))
+        ids.formUnion(localHealthWalks.compactMap(\.hkWorkoutID))
+        return ids
     }
 
     var body: some View {
@@ -830,7 +916,7 @@ struct HealthKitImportSheet: View {
     private func importWorkout(_ workout: HKWorkout) async {
         importingWorkoutID = workout.uuid
         defer { importingWorkoutID = nil }
-        let activeDog = dogs.first { $0.id == settings.selectedDogID } ?? dogs.first
+        let activeDog = dogs.first { $0.id == settings.selectedDogID } ?? dogs.first ?? session.firstDog(name: "")
         let me = walkers.first(where: \.isMe) ?? walkers.first
         let dto = await health.convertToWalkDTO(
             workout,

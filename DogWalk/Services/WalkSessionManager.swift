@@ -62,6 +62,7 @@ final class WalkSessionManager: NSObject {
     // 定位授权状态
     var locationAuthStatus: CLAuthorizationStatus = .notDetermined
     var latestLocation: CLLocation?
+    var lastLocationErrorDate: Date?
     private(set) var undoableEventID: UUID?
     var statusBanner: String? {
         didSet { undoableEventID = nil }
@@ -72,6 +73,7 @@ final class WalkSessionManager: NSObject {
     }
     private var confirmedWatchID: UUID?
     private var lastClosedWatchID: UUID?
+    private var lastSentCommandTime: TimeInterval = 0
 
     private let locationManager = CLLocationManager()
     private var timerTask: Task<Void, Never>?
@@ -80,6 +82,7 @@ final class WalkSessionManager: NSObject {
     private var pauseStartDate: Date?
     private var pauseIntervals: [DateInterval] = []
     private var lastAutoEndCheckDate: Date?
+    private var lastCheckpointDate: Date?
     private var lastLiveActivityUpdateDate: Date?
     private var lastLiveActivityDistance: Double = 0
 
@@ -145,7 +148,7 @@ final class WalkSessionManager: NSObject {
                cached.horizontalAccuracy >= 0,
                abs(cached.timestamp.timeIntervalSinceNow) <= 120 {
                 latestLocation = cached
-            } else if !isRecording {
+            } else if !isRecording || activeSource == .watch || isPaused {
                 locationManager.requestLocation()
             }
         }
@@ -284,9 +287,11 @@ final class WalkSessionManager: NSObject {
     func togglePause() {
         guard isRecording else { return }
         if activeSource == .watch {
+            let stamp = max(Date.now.timeIntervalSince1970, lastSentCommandTime + 0.001)
+            lastSentCommandTime = stamp
             sendCommandToWatch(MirrorWalkLivePayload(
                 kind: .phoneCommand, walkID: confirmedWatchID, command: .togglePause,
-                pauseRequested: !isPaused, commandTime: Date.now.timeIntervalSince1970
+                pauseRequested: !isPaused, commandTime: stamp
             ))
             recordingNotice = "等待手表确认，未响应时请在手表操作。"
             return
@@ -369,7 +374,7 @@ final class WalkSessionManager: NSObject {
             endDate: endDate,
             activeSeconds: finalSeconds,
             distanceMeters: finalDistance,
-            averageHeartRate: hrSnapshot,
+            averageHeartRate: nil,
             source: .phone,
             walkerID: defaultWalker?.id,
             walkerName: defaultWalker?.name ?? "我",
@@ -381,7 +386,7 @@ final class WalkSessionManager: NSObject {
             points: thinnedPoints,
             updatedAt: .now
         )
-        guard let savedContext = storeWalk(entity, events: eventsSnapshot, in: context) else {
+        guard storeWalk(entity, events: eventsSnapshot, localHeartRate: hrSnapshot, in: context) != nil else {
             recordingNotice = "保存失败，已暂停。请检查剩余空间，再点「结束保存」。"
             statusBanner = recordingNotice
             startTickTimer()
@@ -395,19 +400,27 @@ final class WalkSessionManager: NSObject {
         haptic(.success)
         await endLiveActivity()
 
-        // 异步补全逆地理地名与 Apple 健康写入并回填
+        // 异步补全逆地理地名与 Apple 健康写入并回填（重新在主上下文按 walkID 查询，避免覆盖用户已编辑或已删除记录）
         let firstCoord = thinnedPoints.first.map { GeoCoordinate(latitude: $0.latitude, longitude: $0.longitude) }
         let writeMode = AppSettingsStore.shared.hkWriteMode
+        let container = context.container
         Task { [weak self] in
             guard let self else { return }
             if let firstCoord {
                 let (placeName, cityName) = await self.reverseGeocode(coordinate: firstCoord)
                 if placeName != nil || cityName != nil {
-                    entity.placeName = placeName
-                    entity.cityName = cityName
-                    entity.updatedAt = .now
-                    PersistenceHelper.save(savedContext)
-                    self.afterDataChanged(context: context)
+                    let bgContext = ModelContext(container)
+                    bgContext.autosaveEnabled = false
+                    if let walks = try? bgContext.fetch(FetchDescriptor<WalkEntity>()),
+                       let latest = walks.first(where: { $0.id == walkID }),
+                       latest.placeName == nil {
+                        latest.placeName = placeName
+                        latest.cityName = latest.cityName ?? cityName
+                        latest.updatedAt = .now
+                        if PersistenceHelper.save(bgContext) {
+                            self.afterDataChanged(context: context)
+                        }
+                    }
                 }
             }
             if writeMode != .localOnly {
@@ -421,9 +434,11 @@ final class WalkSessionManager: NSObject {
                     pauseIntervals: pausesSnapshot,
                     writeMode: writeMode
                 ) {
-                    entity.hkWorkoutID = hkID
-                    entity.updatedAt = .now
-                    PersistenceHelper.save(savedContext)
+                    // Apple 健康训练 UUID 仅写入本机专属健康存储区，不写入 CloudKit 同步记录。
+                    let linkContext = ModelContext(container)
+                    linkContext.autosaveEnabled = false
+                    LocalHealthBoundary.upsertLink(walkID: walkID, hkWorkoutID: hkID, in: linkContext)
+                    PersistenceHelper.save(linkContext)
                 }
             }
         }
@@ -431,13 +446,36 @@ final class WalkSessionManager: NSObject {
         return entity
     }
 
+    /// 手表失联/没电时的逃生通道：仅退出手机端镜像与灵动岛，不写入任何占位记录（手表侧记录仍完整保留，恢复连接后可照常传回）。
+    func detachWatchMirror() async {
+        guard isRecording, activeSource == .watch else { return }
+        resetActiveState()
+        await endLiveActivity()
+        refreshWidgetSnapshot()
+        statusBanner = "已退出手机同步显示；手表若仍在记录，回到连接范围后会自动回传。"
+    }
+
     /// Isolate failed inserts from the UI context so a retry cannot save two copies.
-    private func storeWalk(_ entity: WalkEntity, events eventsSnapshot: [WalkEventDTO], in parent: ModelContext) -> ModelContext? {
+    private func storeWalk(
+        _ entity: WalkEntity,
+        events eventsSnapshot: [WalkEventDTO],
+        localHeartRate: Double? = nil,
+        localHKWorkoutID: UUID? = nil,
+        in parent: ModelContext
+    ) -> ModelContext? {
         let context = ModelContext(parent.container)
         context.autosaveEnabled = false
         let walkID = entity.id
         let dogsSnapshot = entity.dogIDs
+        entity.averageHeartRate = nil
+        entity.hkWorkoutID = nil
         context.insert(entity)
+        LocalHealthBoundary.upsertLink(
+            walkID: walkID,
+            hkWorkoutID: localHKWorkoutID,
+            averageHeartRate: localHeartRate,
+            in: context
+        )
 
         for ev in eventsSnapshot {
             let evEntity = WalkEventEntity(
@@ -506,7 +544,7 @@ final class WalkSessionManager: NSObject {
             return nil
         }
         let loc = isRecording ? (latestLocation ?? locationManager.location) : nil
-        let resolvedDogID = isRecording ? (activeDogIDs.first ?? dogID) : (dogID ?? firstDog(name: firstDogName)?.id)
+        let resolvedDogID = isRecording ? (dogID ?? activeDogIDs.first) : (dogID ?? firstDog(name: firstDogName)?.id)
         guard isRecording || resolvedDogID != nil else {
             statusBanner = "暂时无法保存狗狗档案，请稍后重试。"
             return nil
@@ -585,8 +623,9 @@ final class WalkSessionManager: NSObject {
         let parent = modelContext ?? DogWalkModelContainer.shared.mainContext
         let context = ModelContext(parent.container)
         context.autosaveEnabled = false
-        let query = FetchDescriptor<WalkEventEntity>(predicate: #Predicate { $0.id == id })
-        guard let event = try? context.fetch(query).first, event.walkID == nil, event.type != .social else {
+        guard let events = try? context.fetch(FetchDescriptor<WalkEventEntity>()),
+              let event = events.first(where: { $0.id == id }),
+              event.walkID == nil, event.type != .social else {
             statusBanner = "找不到这条记录，请查看时间线。"
             return
         }
@@ -648,7 +687,10 @@ final class WalkSessionManager: NSObject {
         let activeDogID = activeDog?.id
         let startOfDay = ChineseFormat.calendar.startOfDay(for: .now)
         let walks = (try? context.fetch(FetchDescriptor<WalkEntity>())) ?? []
+        let localHealthWalks = (try? context.fetch(FetchDescriptor<LocalHealthWalkEntity>())) ?? []
         let walkedToday = walks.contains { w in
+            w.startDate >= startOfDay && DogRecordScope(activeDogID).includes(walkDogIDs: w.dogIDs)
+        } || localHealthWalks.contains { w in
             w.startDate >= startOfDay && DogRecordScope(activeDogID).includes(walkDogIDs: w.dogIDs)
         }
         let events = (try? context.fetch(FetchDescriptor<WalkEventEntity>())) ?? []
@@ -676,7 +718,11 @@ final class WalkSessionManager: NSObject {
 
         let startOfDay = ChineseFormat.calendar.startOfDay(for: .now)
         let walks = (try? context.fetch(FetchDescriptor<WalkEntity>())) ?? []
+        let localHealthWalks = (try? context.fetch(FetchDescriptor<LocalHealthWalkEntity>())) ?? []
         let todayWalks = walks.filter { w in
+            w.startDate >= startOfDay && DogRecordScope(activeDogID).includes(walkDogIDs: w.dogIDs)
+        }
+        let todayLocalHealthWalks = localHealthWalks.filter { w in
             w.startDate >= startOfDay && DogRecordScope(activeDogID).includes(walkDogIDs: w.dogIDs)
         }
         let events = (try? context.fetch(FetchDescriptor<WalkEventEntity>())) ?? []
@@ -691,8 +737,8 @@ final class WalkSessionManager: NSObject {
             isPuppyMode: guide?.isPuppyProtectionMode ?? false,
             singleWalkCapMinutes: guide?.singleWalkCapMinutes,
             dailyGoalMinutes: guide?.dailyGoalMinutes ?? 60,
-            todayWalkCount: todayWalks.count,
-            todayActiveSeconds: todayWalks.reduce(0) { $0 + $1.activeSeconds },
+            todayWalkCount: todayWalks.count + todayLocalHealthWalks.count,
+            todayActiveSeconds: todayWalks.reduce(0) { $0 + $1.activeSeconds } + todayLocalHealthWalks.reduce(0) { $0 + $1.activeSeconds },
             lastPoopDate: lastPoop,
             lastPeeDate: lastPee,
             isWalkingNow: isRecording,
@@ -764,9 +810,8 @@ final class WalkSessionManager: NSObject {
         }
         let context = modelContext ?? DogWalkModelContainer.shared.mainContext
         let recoveredID = cp.walkID
-        let query = FetchDescriptor<WalkEntity>(predicate: #Predicate { $0.id == recoveredID })
-        guard let count = try? context.fetchCount(query) else { return }
-        if count > 0 {
+        guard let existingWalks = try? context.fetch(FetchDescriptor<WalkEntity>()) else { return }
+        if existingWalks.contains(where: { $0.id == recoveredID }) {
             clearCheckpoint()
             return
         }
@@ -825,7 +870,10 @@ final class WalkSessionManager: NSObject {
                     // 仅在位移显著变化或满 30 秒时更新 Live Activity（走字由原生 Text(timerInterval:) 零功耗驱动）
                     let moved = abs(self.activeDistanceMeters - self.lastLiveActivityDistance) >= 30
                     let overdue = self.lastLiveActivityUpdateDate == nil || now.timeIntervalSince(self.lastLiveActivityUpdateDate!) >= 30
-                    if self.activeElapsedSeconds % 30 == 0 { self.saveCheckpoint() }
+                    if self.lastCheckpointDate == nil || now.timeIntervalSince(self.lastCheckpointDate!) >= 30 {
+                        self.lastCheckpointDate = now
+                        self.saveCheckpoint()
+                    }
                     if moved || overdue {
                         self.updateLiveActivity(force: false)
                     }
@@ -1082,6 +1130,7 @@ final class WalkSessionManager: NSObject {
             if let confirmedWatchID, confirmedWatchID != wid {
                 guard payload.state != "ended", let started = payload.startDate, started > (activeStartDate ?? .distantPast) else { return }
                 activeEvents = []
+                await endLiveActivity()
             }
         }
         if payload.state == "recording" || payload.state == "paused" {
@@ -1240,11 +1289,14 @@ final class WalkSessionManager: NSObject {
             // A local-only Watch may have ended out of range. Its saved file is also a final acknowledgement.
             if activeSource == .watch, isRecording, let confirmedWatchID,
                envelope.walks.contains(where: { $0.id == confirmedWatchID && $0.source == .watch }) {
+                let activityID = currentActivity?.id
+                let finalState = makeActivityState()
+                currentActivity = nil
                 resetActiveState()
-                let endingID = currentActivity?.id
-                Task { [weak self] in
-                    guard let self, !self.isRecording, self.currentActivity?.id == endingID else { return }
-                    await self.endLiveActivity()
+                if let activityID {
+                    Task.detached {
+                        await Self.performLiveActivityEnd(id: activityID, state: finalState)
+                    }
                 }
             }
             // 仅对本次新入库的记录串行节流补逆地理编码
@@ -1342,6 +1394,7 @@ extension WalkSessionManager: CLLocationManagerDelegate {
     nonisolated func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         let msg = error.localizedDescription
         Task { @MainActor in
+            self.lastLocationErrorDate = .now
             if let cb = self.pendingHomeCompletion {
                 self.pendingHomeCompletion = nil
                 cb(nil, "获取当前位置失败：\(msg)")

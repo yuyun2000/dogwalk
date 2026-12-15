@@ -20,6 +20,7 @@ struct TripDetailView: View {
 
     @Query(sort: \WalkEntity.startDate) private var allWalks: [WalkEntity]
     @Query(sort: \TripEntryEntity.day) private var allEntries: [TripEntryEntity]
+    @Query(sort: \MediaPhotoEntity.sortOrder) private var allMediaPhotos: [MediaPhotoEntity]
 
     @State private var showAddEntrySheet = false
     @State private var showEditTripSheet = false
@@ -120,7 +121,10 @@ struct TripDetailView: View {
                     w.tripID = nil
                     w.updatedAt = .now
                 }
-                for e in entries { context.delete(e) }
+                for e in entries {
+                    MediaPhotoStore.deletePhotos(ownerKind: MediaPhotoEntity.tripEntryOwnerKind, ownerID: e.id, in: context)
+                    context.delete(e)
+                }
                 context.delete(trip)
                 _ = PersistenceHelper.save(context)
                 session.afterDataChanged(context: context)
@@ -138,6 +142,7 @@ struct TripDetailView: View {
         ) {
             Button("删除日记与附图", role: .destructive) {
                 if let entry = entryToDelete {
+                    MediaPhotoStore.deletePhotos(ownerKind: MediaPhotoEntity.tripEntryOwnerKind, ownerID: entry.id, in: context)
                     context.delete(entry)
                     trip.updatedAt = .now
                     _ = PersistenceHelper.save(context)
@@ -288,11 +293,14 @@ struct TripDetailView: View {
                             .accessibilityLabel("删除这条旅行日记")
                         }
 
-                        if !entry.inlinePhotoDatas.isEmpty {
+                        let entryPhotos = allMediaPhotos.filter {
+                            $0.ownerKind == MediaPhotoEntity.tripEntryOwnerKind && $0.ownerID == entry.id
+                        }
+                        if !entryPhotos.isEmpty {
                             ScrollView(.horizontal, showsIndicators: false) {
                                 HStack(spacing: 8) {
-                                    ForEach(Array(entry.inlinePhotoDatas.enumerated()), id: \.offset) { _, data in
-                                        if let img = UIImage(data: data) {
+                                    ForEach(entryPhotos) { photo in
+                                        if let img = UIImage(data: photo.imageData) {
                                             Image(uiImage: img)
                                                 .resizable()
                                                 .scaledToFill()
@@ -482,9 +490,19 @@ struct AddTripEntrySheet: View {
                             day: day,
                             text: text.trimmingCharacters(in: .whitespacesAndNewlines),
                             photoAssetIDs: assetIDs,
-                            inlinePhotoDatas: previewDatas
+                            inlinePhotoDatas: []
                         )
                         context.insert(entry)
+                        for (idx, data) in previewDatas.enumerated() {
+                            let assetID = assetIDs.indices.contains(idx) ? assetIDs[idx] : nil
+                            context.insert(MediaPhotoEntity(
+                                ownerKind: MediaPhotoEntity.tripEntryOwnerKind,
+                                ownerID: entry.id,
+                                sortOrder: idx,
+                                assetID: assetID,
+                                imageData: data
+                            ))
+                        }
                         trip.updatedAt = .now
                         _ = PersistenceHelper.save(context)
                         session.afterDataChanged(context: context)

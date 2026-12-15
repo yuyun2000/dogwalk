@@ -341,7 +341,8 @@ struct DogsHubView: View {
     private func socializationOverviewCard(_ dog: DogEntity) -> some View {
         let stage = ExerciseGoalEngine.socializationStage(birthday: dog.birthday)
         let total = max(1, socialItems.count)
-        let pendingCount = dogExposures.filter { $0.reaction == .pending }.count
+        let validItemIDs = Set(socialItems.map(\.id))
+        let pendingCount = dogExposures.filter { $0.reaction == .pending && validItemIDs.contains($0.itemID) }.count
         return NavigationLink {
             SocializationView(dog: dog)
         } label: {
@@ -589,6 +590,13 @@ struct DogEditorSheet: View {
                         let finalName = trimmed.isEmpty ? "小狗" : trimmed
                         let trimmedBreed = breed.trimmingCharacters(in: .whitespacesAndNewlines)
                         if let dog {
+                            let prevName = dog.name
+                            let prevBreed = dog.breed
+                            let prevBirthday = dog.birthday
+                            let prevEnergy = dog.energyLevelRaw
+                            let prevGoal = dog.customDailyGoalMinutes
+                            let prevCap = dog.customPuppyCapMinutes
+                            let prevAvatar = dog.avatarData
                             dog.name = finalName
                             dog.breed = trimmedBreed
                             dog.birthday = hasBirthday ? birthday : nil
@@ -597,6 +605,13 @@ struct DogEditorSheet: View {
                             dog.customPuppyCapMinutes = useCustomPuppyCap ? customPuppyCap : nil
                             dog.avatarData = avatarData
                             guard PersistenceHelper.save(context) else {
+                                dog.name = prevName
+                                dog.breed = prevBreed
+                                dog.birthday = prevBirthday
+                                dog.energyLevelRaw = prevEnergy
+                                dog.customDailyGoalMinutes = prevGoal
+                                dog.customPuppyCapMinutes = prevCap
+                                dog.avatarData = prevAvatar
                                 saveFailed = true
                                 return
                             }

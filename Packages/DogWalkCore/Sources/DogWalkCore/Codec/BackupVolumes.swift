@@ -66,6 +66,7 @@ public final class BackupVolumeWriter {
     private let empty: DogWalkTransferEnvelope
     private var volume: DogWalkTransferEnvelope
     private var byteCount: Int
+    private var hasContent = false
     private var files: [URL] = []
     private var finished = false
 
@@ -82,6 +83,7 @@ public final class BackupVolumeWriter {
         self.empty = DogWalkTransferEnvelope(isFullBackup: true)
         self.volume = empty
         self.volume.settings = settings
+        self.hasContent = (settings != nil)
         self.byteCount = try encoder.encode(volume).count
         guard byteCount <= self.limit else { throw TransferFile.SizeError.record }
         directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
@@ -103,12 +105,18 @@ public final class BackupVolumeWriter {
         if full || preferNewVolume {
             let emptySize = try encoder.encode(empty).count
             guard emptySize + bytes <= limit else { throw TransferFile.SizeError.record }
-            try flush()
-            volume = empty
-            byteCount = emptySize
-            added = bytes
+            if hasContent {
+                try flush()
+                volume = empty
+                byteCount = emptySize
+                hasContent = false
+                added = bytes
+            } else if byteCount + added > limit {
+                throw TransferFile.SizeError.record
+            }
         }
         volume[keyPath: field].append(item)
+        hasContent = true
         byteCount += added
     }
 

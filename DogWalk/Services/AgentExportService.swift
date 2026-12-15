@@ -115,8 +115,8 @@ private actor AgentExportWorker {
         try fm.createDirectory(at: statsRoot, withIntermediateDirectories: true)
         try fm.createDirectory(at: inboxRoot, withIntermediateDirectories: true)
 
-        let dogNamesByID = Dictionary(uniqueKeysWithValues: snapshot.dogs.map { ($0.id, $0.name) })
-        let socialTitlesByID = Dictionary(uniqueKeysWithValues: snapshot.socialItems.map { ($0.id, $0.title) })
+        let dogNamesByID = Dictionary(snapshot.dogs.map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        let socialTitlesByID = Dictionary(snapshot.socialItems.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
 
         var indexEntries: [AgentIndexEntry] = []
         var redactedWalkDTOs: [WalkRecordDTO] = []

@@ -431,6 +431,17 @@ final class WatchWorkoutManager: NSObject {
         activeWalkID = nil
         activeDog = nil
         startDate = nil
+        resumeDate = nil
+        resumeBoundary = nil
+        accumulatedSeconds = 0
+        elapsedSeconds = 0
+        distanceMeters = 0
+        heartRateBPM = 0
+        collectedPoints = []
+        events = []
+        routePointCount = 0
+        pauseControl = WatchPauseControl()
+        hasAlertedPuppyCap = false
         autoEndSuggestion = nil
         WKInterfaceDevice.current().play(.success)
         showToast("已保存并排队传回 iPhone")
@@ -512,6 +523,15 @@ final class WatchWorkoutManager: NSObject {
                 activeWalkID = UUID()
                 activeDog = selectedDog
                 startDate = recovered.startDate ?? .now
+                events = []
+                collectedPoints = []
+                routePointCount = 0
+                distanceMeters = 0
+                accumulatedSeconds = 0
+                elapsedSeconds = 0
+                heartRateBPM = 0
+                pauseControl = WatchPauseControl()
+                hasAlertedPuppyCap = false
             }
             resumeBoundary = .now
             self.isRecording = true
@@ -587,6 +607,7 @@ final class WatchWorkoutManager: NSObject {
         }
         guard cp.finished != nil || cp.accumulatedSeconds >= 30 || !cp.events.isEmpty || cp.points.count >= 2 else {
             clearCheckpoint()
+            sendEndedAckToPhone(walkID: cp.walkID)
             return
         }
         let thinned = GeoMath.thin(points: cp.points)
@@ -821,17 +842,31 @@ final class WatchWorkoutManager: NSObject {
         // 2. 同时在 WCSession 可达时兜底同步（覆盖 .localOnly 无体能会话模式）
         if WCSession.isSupported(), WCSession.default.isReachable {
             WCSession.default.sendMessage(["mirrorPayload": encoded], replyHandler: nil, errorHandler: nil)
-        } else if state == "ended", WCSession.isSupported(), WCSession.default.activationState == .activated {
-            // Discarded local walks have no .dogwalk file to close the iPhone mirror later.
-            let ended = MirrorWalkLivePayload(kind: .watchState, walkID: activeWalkID, state: "ended")
-            if let ack = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(ended) {
-                WCSession.default.transferUserInfo(["endedWalk": ack])
-            }
+        }
+        // 结束信号始终额外通过 transferUserInfo 可靠队列送达，避免 sendMessage 锁屏丢包导致 iPhone 端永久卡死镜像态。
+        if state == "ended", let wid = activeWalkID {
+            sendEndedAckToPhone(walkID: wid)
+        }
+    }
+
+    private func sendEndedAckToPhone(walkID: UUID) {
+        guard WCSession.isSupported(), WCSession.default.activationState == .activated else { return }
+        let ended = MirrorWalkLivePayload(kind: .watchState, walkID: walkID, state: "ended")
+        if let ack = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(ended) {
+            WCSession.default.transferUserInfo(["endedWalk": ack])
         }
     }
 
     private func applyRemoteCommand(_ payload: MirrorWalkLivePayload) async {
-        guard isRecording, !isStarting, !isEnding, payload.kind == .phoneCommand, let cmd = payload.command,
+        guard payload.kind == .phoneCommand, let cmd = payload.command else { return }
+        // 若手表已不在录制且手机仍在请求结束/放弃，立即回发 ended 确认解开手机端镜像等待。
+        if !isRecording && !isStarting && !isEnding {
+            if (cmd == .endWalk || cmd == .discardWalk), let wid = payload.walkID {
+                sendEndedAckToPhone(walkID: wid)
+            }
+            return
+        }
+        guard isRecording, !isStarting, !isEnding,
               payload.walkID == nil || payload.walkID == activeWalkID else { return }
         switch cmd {
         case .togglePause:

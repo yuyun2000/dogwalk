@@ -20,7 +20,7 @@ private struct WalkPackageTransferFile: Transferable, Sendable {
                 }
                 let events = try context.fetch(FetchDescriptor<WalkEventEntity>()).filter { $0.walkID == walk.id }
                 let dogs = try context.fetch(FetchDescriptor<DogEntity>()).filter { walk.dogIDs.contains($0.id) }.map { $0.toDTO() }
-                return try TransferImportExportService.exportSingleWalkPackage(walk, events: events, dogDTOs: dogs)
+                return try TransferImportExportService.exportSingleWalkPackage(walk, events: events, dogDTOs: dogs, context: context)
             }
             return SentTransferredFile(url)
         }
@@ -68,6 +68,8 @@ struct WalkDetailView: View {
     @Query(sort: \WalkerEntity.createdAt) private var walkers: [WalkerEntity]
     @Query(sort: \WalkEventEntity.timestamp) private var allEvents: [WalkEventEntity]
     @Query(sort: \TripEntity.startDate, order: .reverse) private var trips: [TripEntity]
+    @Query private var localHealthLinks: [LocalHealthLinkEntity]
+    @Query(sort: \MediaPhotoEntity.sortOrder) private var allMediaPhotos: [MediaPhotoEntity]
 
     @State private var camera: MapCameraPosition = .automatic
     @State private var cachedRouteCoords: [CLLocationCoordinate2D] = []
@@ -77,7 +79,7 @@ struct WalkDetailView: View {
     @State private var showShareCardSheet = false
     @State private var pickedWalkPhotos: [PhotosPickerItem] = []
     @State private var isLoadingPhotos = false
-    @State private var photoIndexToDelete: Int?
+    @State private var photoToDelete: MediaPhotoEntity?
     @State private var eventToDelete: WalkEventEntity?
 
     private var palette: DogWalkThemePalette {
@@ -86,6 +88,10 @@ struct WalkDetailView: View {
 
     private var walkEvents: [WalkEventEntity] {
         allEvents.filter { $0.walkID == walk.id }
+    }
+
+    private var walkPhotos: [MediaPhotoEntity] {
+        allMediaPhotos.filter { $0.ownerKind == MediaPhotoEntity.walkOwnerKind && $0.ownerID == walk.id }
     }
 
     var body: some View {
@@ -133,18 +139,30 @@ struct WalkDetailView: View {
                     isLoadingPhotos = false
                 }
                 var added = false
+                var nextSortOrder = (walkPhotos.map(\.sortOrder).max() ?? -1) + 1
                 for item in items {
                     if let raw = try? await item.loadTransferable(type: Data.self) {
                         let jpeg = await Task.detached(priority: .userInitiated) {
                             ImageDownsampler.downsampleJPEG(data: raw, maxPixelSize: 1600, quality: 0.78)
                         }.value
                         if let jpeg {
-                            walk.appendInlinePhoto(jpeg, assetID: item.itemIdentifier)
+                            context.insert(MediaPhotoEntity(
+                                ownerKind: MediaPhotoEntity.walkOwnerKind,
+                                ownerID: walk.id,
+                                sortOrder: nextSortOrder,
+                                assetID: item.itemIdentifier,
+                                imageData: jpeg
+                            ))
+                            if let assetID = item.itemIdentifier, !walk.photoAssetIDs.contains(assetID) {
+                                walk.photoAssetIDs.append(assetID)
+                            }
+                            nextSortOrder += 1
                             added = true
                         }
                     }
                 }
                 if added {
+                    walk.photoCount = MediaPhotoStore.photos(ownerKind: MediaPhotoEntity.walkOwnerKind, ownerID: walk.id, in: context).count
                     walk.updatedAt = .now
                     _ = PersistenceHelper.save(context)
                     session.afterDataChanged(context: context)
@@ -164,7 +182,7 @@ struct WalkDetailView: View {
                     latitude: center?.latitude,
                     longitude: center?.longitude,
                     stoolScore: score,
-                    dogID: walk.dogIDs.first,
+                    dogID: walk.dogIDs.first(where: { id in dogs.contains(where: { $0.id == id }) }) ?? walk.dogIDs.first,
                     note: note
                 ))
                 walk.updatedAt = .now
@@ -183,21 +201,25 @@ struct WalkDetailView: View {
         .confirmationDialog(
             "移除这张沿途照片？",
             isPresented: Binding(
-                get: { photoIndexToDelete != nil },
-                set: { if !$0 { photoIndexToDelete = nil } }
+                get: { photoToDelete != nil },
+                set: { if !$0 { photoToDelete = nil } }
             ),
             titleVisibility: .visible
         ) {
             Button("移除照片", role: .destructive) {
-                if let idx = photoIndexToDelete {
-                    walk.removeInlinePhoto(at: idx)
+                if let photo = photoToDelete {
+                    if let assetID = photo.assetID {
+                        walk.photoAssetIDs.removeAll { $0 == assetID }
+                    }
+                    context.delete(photo)
+                    walk.photoCount = max(0, walkPhotos.count - 1)
                     walk.updatedAt = .now
                     _ = PersistenceHelper.save(context)
                     session.afterDataChanged(context: context)
-                    photoIndexToDelete = nil
+                    photoToDelete = nil
                 }
             }
-            Button("取消", role: .cancel) { photoIndexToDelete = nil }
+            Button("取消", role: .cancel) { photoToDelete = nil }
         }
         .confirmationDialog(
             "删除这条沿途事件？",
@@ -230,6 +252,8 @@ struct WalkDetailView: View {
         for ev in walkEvents {
             context.delete(ev)
         }
+        MediaPhotoStore.deletePhotos(ownerKind: MediaPhotoEntity.walkOwnerKind, ownerID: walk.id, in: context)
+        LocalHealthBoundary.deleteLink(for: walk.id, in: context)
         context.delete(walk)
         _ = PersistenceHelper.save(context)
         session.afterDataChanged(context: context)
@@ -300,11 +324,12 @@ struct WalkDetailView: View {
     }
 
     private var metricsGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
+        let localHR = localHealthLinks.first { $0.walkID == walk.id }?.averageHeartRate ?? walk.averageHeartRate
+        return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
             metricTile("遛狗时长", ChineseFormat.duration(TimeInterval(walk.activeSeconds)), icon: "clock")
             metricTile("步行距离", ChineseFormat.distance(walk.distanceMeters), icon: "figure.walk")
             metricTile("平均配速", ChineseFormat.pace(distanceMeters: walk.distanceMeters, durationSeconds: TimeInterval(walk.activeSeconds)), icon: "speedometer")
-            metricTile("人端平均心率", walk.averageHeartRate.map(ChineseFormat.heartRate) ?? "—", icon: "heart")
+            metricTile("人端平均心率", localHR.map(ChineseFormat.heartRate) ?? "—", icon: "heart")
         }
     }
 
@@ -337,7 +362,7 @@ struct WalkDetailView: View {
                         timestamp: walk.startDate.addingTimeInterval(Double(walk.activeSeconds) / 2),
                         latitude: center?.latitude,
                         longitude: center?.longitude,
-                        dogID: walk.dogIDs.first
+                        dogID: walk.dogIDs.first(where: { id in dogs.contains(where: { $0.id == id }) }) ?? walk.dogIDs.first
                     ))
                     walk.updatedAt = .now
                     _ = PersistenceHelper.save(context)
@@ -427,9 +452,10 @@ struct WalkDetailView: View {
     }
 
     private var walkPhotosCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        let photos = walkPhotos
+        return VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("沿途照片（\(walk.inlinePhotoDatas.count)）", systemImage: "photo.on.rectangle.angled")
+                Label("沿途照片（\(photos.count)）", systemImage: "photo.on.rectangle.angled")
                     .font(.headline)
                     .foregroundStyle(palette.primaryText)
                 Spacer()
@@ -449,15 +475,15 @@ struct WalkDetailView: View {
                 }
             }
 
-            if walk.inlinePhotoDatas.isEmpty {
+            if photos.isEmpty {
                 Text("把这次出门随手拍下的狗狗瞬间挂在这里，也可以直接用作 3:4 分享卡片底图。")
                     .font(.caption)
                     .foregroundStyle(palette.secondaryText)
             } else {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 10) {
-                        ForEach(Array(walk.inlinePhotoDatas.enumerated()), id: \.offset) { idx, data in
-                            if let ui = UIImage(data: data) {
+                        ForEach(Array(photos.enumerated()), id: \.element.id) { idx, photo in
+                            if let ui = UIImage(data: photo.imageData) {
                                 ZStack(alignment: .topTrailing) {
                                     Image(uiImage: ui)
                                         .resizable()
@@ -465,7 +491,7 @@ struct WalkDetailView: View {
                                         .frame(width: 120, height: 120)
                                         .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
                                     Button {
-                                        photoIndexToDelete = idx
+                                        photoToDelete = photo
                                     } label: {
                                         Image(systemName: "xmark.circle.fill")
                                             .foregroundStyle(.white, .black.opacity(0.55))
@@ -594,6 +620,14 @@ struct WalkEditSheet: View {
                             }
                         }
                     }
+                    let archivedIDs = selectedDogIDs.filter { id in !dogs.contains(where: { $0.id == id }) }
+                    if !archivedIDs.isEmpty {
+                        Button(role: .destructive) {
+                            for id in archivedIDs { selectedDogIDs.remove(id) }
+                        } label: {
+                            Label("移除已删除的历史档案标记（\(archivedIDs.count)）", systemImage: "person.crop.circle.badge.minus")
+                        }
+                    }
                 }
                 if !trips.isEmpty {
                     Section("归属旅行日记") {
@@ -630,7 +664,9 @@ struct WalkEditSheet: View {
                         walk.placeName = trimmedPlace.isEmpty ? nil : trimmedPlace
                         walk.cityName = trimmedCity.isEmpty ? nil : trimmedCity
                         walk.note = trimmedNote.isEmpty ? nil : trimmedNote
-                        walk.dogIDs = Array(selectedDogIDs)
+                        let orderedLiving = dogs.map(\.id).filter { selectedDogIDs.contains($0) }
+                        let preservedArchived = walk.dogIDs.filter { selectedDogIDs.contains($0) && !orderedLiving.contains($0) }
+                        walk.dogIDs = orderedLiving + preservedArchived
                         if let w = walkers.first(where: { $0.id == selectedWalkerID }) {
                             walk.walkerID = w.id
                             walk.walkerName = w.name

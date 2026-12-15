@@ -330,7 +330,7 @@ struct LogSocialExposureSheet: View {
 
     @Query(sort: \SocialExposureEntity.date, order: .reverse) private var allExposures: [SocialExposureEntity]
 
-    @State private var reaction: SocialReaction = .pending
+    @State private var reaction: SocialReaction = .calm
     @State private var saveFailed = false
     @State private var note = ""
 

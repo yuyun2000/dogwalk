@@ -19,6 +19,11 @@ final class AppSettingsStore {
         didSet { defaults.set(iCloudSyncEnabled, forKey: Keys.iCloudSyncEnabled) }
     }
 
+    /// 是否在默认首页展开全部模块与问候语（自动随 demo 环境隔离，不再通过标准 UserDefaults 串态）。
+    var showFullHome: Bool {
+        didSet { defaults.set(showFullHome, forKey: Keys.showFullHome) }
+    }
+
     var selectedDogIDString: String {
         didSet { defaults.set(selectedDogIDString, forKey: Keys.selectedDogID) }
     }
@@ -104,6 +109,7 @@ final class AppSettingsStore {
 
     private enum Keys {
         static let iCloudSyncEnabled = "settings.iCloudSyncEnabled"
+        static let showFullHome = "walks.showFullHome"
         static let selectedDogID = "settings.selectedDogID"
         static let homeLat = "settings.homeLat"
         static let homeLon = "settings.homeLon"
@@ -142,6 +148,7 @@ final class AppSettingsStore {
         self.defaults = store
 
         self.iCloudSyncEnabled = store.object(forKey: Keys.iCloudSyncEnabled) as? Bool ?? true
+        self.showFullHome = store.bool(forKey: Keys.showFullHome)
 
         self.selectedDogIDString = store.string(forKey: Keys.selectedDogID) ?? ""
         self.homeLatitude = store.object(forKey: Keys.homeLat) as? Double

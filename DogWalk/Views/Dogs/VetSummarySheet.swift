@@ -12,6 +12,7 @@ struct VetSummarySheet: View {
     @Environment(AppSettingsStore.self) private var settings
 
     @Query(sort: \WalkEntity.startDate, order: .reverse) private var walks: [WalkEntity]
+    @Query(sort: \LocalHealthWalkEntity.startDate, order: .reverse) private var localHealthWalks: [LocalHealthWalkEntity]
     @Query(sort: \WalkEventEntity.timestamp, order: .reverse) private var allEvents: [WalkEventEntity]
     @Query(sort: \WeightEntryEntity.date) private var allWeights: [WeightEntryEntity]
 
@@ -25,11 +26,16 @@ struct VetSummarySheet: View {
         ChineseFormat.calendar.date(byAdding: .day, value: -13, to: ChineseFormat.calendar.startOfDay(for: .now)) ?? .distantPast
     }
 
-    private var recentWalks: [WalkEntity] {
-        walks.filter {
+    private var recentWalks: [WalkRecordDTO] {
+        let synced = walks.filter {
             DogRecordScope(dog.id).includes(walkDogIDs: $0.dogIDs) &&
             $0.startDate >= cutoff14Days
-        }
+        }.map { $0.toSummaryDTO() }
+        let local = localHealthWalks.filter {
+            DogRecordScope(dog.id).includes(walkDogIDs: $0.dogIDs) &&
+            $0.startDate >= cutoff14Days
+        }.map { $0.toSummaryDTO() }
+        return synced + local
     }
 
     private var recentPoops: [WalkEventEntity] {

@@ -33,11 +33,25 @@ struct ActiveWalkView: View {
         NavigationStack {
             VStack(spacing: 0) {
                 if let notice = session.recordingNotice {
-                    Label(notice, systemImage: "info.circle")
-                        .font(.footnote)
-                        .padding(10)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(palette.card)
+                    HStack(spacing: 8) {
+                        Label(notice, systemImage: "info.circle")
+                            .font(.footnote)
+                        Spacer()
+                        if session.activeSource == .watch {
+                            Button("退出手机同步") {
+                                Task {
+                                    await session.detachWatchMirror()
+                                    dismiss()
+                                }
+                            }
+                            .font(.caption.weight(.semibold))
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(palette.card)
                 }
                 if isLocationDenied {
                     locationDeniedBanner

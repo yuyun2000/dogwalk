@@ -9,6 +9,7 @@ struct WalkStatsView: View {
 
     @Query(sort: \DogEntity.createdAt) private var dogs: [DogEntity]
     @Query(sort: \WalkEntity.startDate, order: .reverse) private var walks: [WalkEntity]
+    @Query(sort: \LocalHealthWalkEntity.startDate, order: .reverse) private var localHealthWalks: [LocalHealthWalkEntity]
     @Query(sort: \WalkEventEntity.timestamp, order: .reverse) private var allEvents: [WalkEventEntity]
 
     @State private var period: StatsPeriod = .week
@@ -26,6 +27,7 @@ struct WalkStatsView: View {
     private var needsDogFilter: Bool {
         guard let dog = dogs.first else { return false }
         return dogs.count > 1 || walks.contains { !$0.dogIDs.contains(dog.id) }
+            || localHealthWalks.contains { !$0.dogIDs.contains(dog.id) }
             || allEvents.contains { $0.dogID != dog.id }
     }
     @State private var cachedReport: WalkAnalyticsReport = WalkAnalyticsEngine.buildReport(
@@ -41,8 +43,9 @@ struct WalkStatsView: View {
 
     private var refreshKey: String {
         let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
+        let latestLocal = localHealthWalks.first?.updatedAt.timeIntervalSince1970 ?? 0
         let latestEvent = allEvents.first?.id.uuidString ?? "none"
-        return "\(period.rawValue)-\(filterDogID?.uuidString ?? "all")-\(walks.count)-\(latestWalk)-\(allEvents.count)-\(latestEvent)-\(dogs.count)"
+        return "\(period.rawValue)-\(filterDogID?.uuidString ?? "all")-\(walks.count)-\(latestWalk)-\(localHealthWalks.count)-\(latestLocal)-\(allEvents.count)-\(latestEvent)-\(dogs.count)"
     }
 
     private var chartAxisStrideDays: Int {
@@ -175,7 +178,7 @@ struct WalkStatsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: refreshKey) {
             cachedReport = WalkAnalyticsEngine.buildReport(
-                walks: walks.map { $0.toSummaryDTO() },
+                walks: walks.map { $0.toSummaryDTO() } + localHealthWalks.map { $0.toSummaryDTO() },
                 events: allEvents.map { $0.toDTO() },
                 dogID: filterDogID,
                 period: period
