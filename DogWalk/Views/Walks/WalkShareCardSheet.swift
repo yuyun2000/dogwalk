@@ -19,7 +19,7 @@ private final class ShareRouteMap {
         let id = UUID()
     }
 
-    static let size = CGSize(width: 320, height: 200)
+    static let size = CGSize(width: 320, height: 220)
     private(set) var result: Result?
     private(set) var failed: Request?
     private var activeID: UUID?
@@ -486,7 +486,7 @@ struct WalkShareCardSheet: View {
             }
         }()
 
-        return VStack(alignment: .leading, spacing: 10) {
+        return VStack(alignment: .leading, spacing: 7) {
             HStack {
                 Label("带狗去", systemImage: "pawprint.fill")
                     .font(.caption.weight(.bold))
@@ -521,7 +521,7 @@ struct WalkShareCardSheet: View {
                 mapCanvas(mapImage, accent: accent)
             } else if !input.silhouette.isEmpty {
                 AbstractRouteSilhouetteView(points: input.silhouette, strokeColor: accent)
-                    .frame(width: 320, height: 200)
+                    .frame(width: ShareRouteMap.size.width, height: ShareRouteMap.size.height)
                     .background(isDark ? Color.black.opacity(0.18) : Color.white.opacity(0.58),
                                 in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             } else if input.photo == nil {
@@ -538,7 +538,7 @@ struct WalkShareCardSheet: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(metric.field.rawValue).font(.caption).foregroundStyle(subFg)
                             Text(metric.value)
-                                .font(.headline.bold().monospacedDigit())
+                                .font(.title3.bold().monospacedDigit())
                                 .foregroundStyle(fg)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.65)
@@ -556,7 +556,7 @@ struct WalkShareCardSheet: View {
                             .lineLimit(1)
                             .minimumScaleFactor(0.7)
                             .padding(.vertical, 6)
-                            .frame(maxWidth: .infinity)
+                            .frame(width: 75)
                             .background(fg.opacity(0.09), in: Capsule())
                     }
                 }
@@ -585,7 +585,10 @@ struct WalkShareCardSheet: View {
             }
         }
         .frame(width: ShareRouteMap.size.width, height: ShareRouteMap.size.height)
-        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        // 保留地图边缘的系统署名，圆角仅用于图片外的衬底。
+        .padding(4)
+        .background(.white.opacity(0.55), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .frame(width: ShareRouteMap.size.width)
     }
 
     @ViewBuilder
