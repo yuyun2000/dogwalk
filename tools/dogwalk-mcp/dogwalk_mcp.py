@@ -299,7 +299,9 @@ class DogWalkRepository:
                 per_dog.append(summary)
             return {"totalItems": len(items), "byDog": per_dog}
 
-        return self._summarize_social(items, exposures, dog_id=dogs[0].get("id") if dogs else None)
+        did = dogs[0].get("id") if dogs else None
+        matching = [e for e in exposures if did and str(e.get("dogID", "")).lower() == str(did).lower()]
+        return self._summarize_social(items, matching, dog_id=did)
 
     def _summarize_social(self, items: List[Dict[str, Any]], exposures: List[Dict[str, Any]], dog_id: Optional[str]) -> Dict[str, Any]:
         pos_counts: Dict[str, int] = {}
@@ -314,6 +316,7 @@ class DogWalkRepository:
             "totalItems": len(items),
             "completedCount": len(completed),
             "completedTitles": completed,
+            "unconfirmedCount": sum(1 for e in exposures if e.get("reaction") in (None, "pending")),
             "pendingSample": pending[:20],
             "recentExposures": exposures[:15],
         }

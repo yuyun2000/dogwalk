@@ -22,7 +22,43 @@ struct WalkShareCardSheet: View {
 
     @State private var cardTheme: CardTheme = .warmPaper
     @State private var hideExactLocation = true
-    @State private var renderedImage: UIImage?
+    @State private var includeNote = false
+    @State private var renderedCard: (input: CardInput, image: UIImage?)?
+
+    /// 只有与当前隐私选项一致的图片才能预览或分享。
+    private struct CardInput: Equatable {
+        let theme: CardTheme
+        let hideExactLocation: Bool
+        let note: String?
+        let walkID: UUID
+        let updatedAt: Date
+        let home: GeoCoordinate?
+        let radius: Double
+        let dogNames: String
+        let photo: Data?
+        let peeCount: Int
+        let poopCount: Int
+    }
+
+    private var trimmedNote: String {
+        walk.note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    }
+
+    private var cardInput: CardInput {
+        CardInput(
+            theme: cardTheme,
+            hideExactLocation: hideExactLocation,
+            note: includeNote && !trimmedNote.isEmpty ? trimmedNote : nil,
+            walkID: walk.id,
+            updatedAt: walk.updatedAt,
+            home: settings.homeCoordinate,
+            radius: max(200, settings.agentPrivacy.homeRadiusMeters),
+            dogNames: dogNames,
+            photo: cardTheme == .photo ? coverPhotoData : nil,
+            peeCount: events.filter { $0.type == .pee }.count,
+            poopCount: events.filter { $0.type == .poop }.count
+        )
+    }
 
     private var palette: DogWalkThemePalette {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
@@ -34,21 +70,21 @@ struct WalkShareCardSheet: View {
     }
 
     private var coverPhotoData: Data? {
-        walk.inlinePhotoDatas.first ?? dogs.first { walk.dogIDs.contains($0.id) }?.avatarData ?? dogs.first?.avatarData
+        walk.inlinePhotoDatas.first ?? dogs.first { walk.dogIDs.contains($0.id) }?.avatarData
     }
 
     /// 隐私裁切后的轨迹点：先裁家附近隐私区，再至少裁去起终点各 150m（或 15%），确保社交分享不暴露精确住址。
-    private var sanitizedRoutePoints: [RoutePoint] {
+    private func sanitizedRoutePoints(for input: CardInput) -> [RoutePoint] {
         let raw = walk.routePoints
         guard raw.count >= 2 else { return [] }
-        guard hideExactLocation else { return raw }
+        guard input.hideExactLocation else { return raw }
 
         var working = raw
-        if let home = settings.homeCoordinate, home.isValid {
+        if let home = input.home, home.isValid {
             let privacy = AgentPrivacySettings(
                 mode: .homeRadius,
                 homeCenter: home,
-                homeRadiusMeters: max(200, settings.agentPrivacy.homeRadiusMeters),
+                homeRadiusMeters: input.radius,
                 includeRoutes: true
             )
             let redacted = PrivacyRedactor.redact(walk: walk.toDTO(), settings: privacy)
@@ -85,14 +121,29 @@ struct WalkShareCardSheet: View {
     }
 
     var body: some View {
+        let input = cardInput
+        let isCurrent = renderedCard?.input == input
+        let image = isCurrent ? renderedCard?.image : nil
         NavigationStack {
             ScrollView {
                 VStack(spacing: 16) {
-                    shareCardCanvas
-                        .frame(width: 315, height: 420)
-                        .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                        .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
-                        .padding(.top, 8)
+                    // 预览与分享使用同一张图片，避免不同布局显示额外文字。
+                    Group {
+                        if let image {
+                            Image(uiImage: image)
+                                .resizable()
+                                .scaledToFit()
+                                .accessibilityLabel("散步日记预览")
+                        } else if isCurrent {
+                            Button("生成失败，点此重试") { renderCardImage(for: input) }
+                        } else {
+                            ProgressView("正在生成卡片")
+                        }
+                    }
+                    .frame(width: 315, height: 420)
+                    .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    .shadow(color: .black.opacity(0.16), radius: 18, y: 8)
+                    .padding(.top, 8)
 
                     VStack(spacing: 12) {
                         Picker("卡片底版", selection: $cardTheme) {
@@ -104,20 +155,32 @@ struct WalkShareCardSheet: View {
 
                         Toggle(isOn: $hideExactLocation) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text("隐藏真实地址与起终点（防暴露住址）")
+                                Text("隐藏具体地点和起终点")
                                     .font(.subheadline.weight(.medium))
-                                Text("开启后隐去小区/公园具体地名，并裁去家附近与起终点各 ≥150 米轨迹，仅展示抽象轮廓。")
+                                Text("仅显示城市和裁剪后的路线轮廓。")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
+                            }
+                        }
+
+                        if !trimmedNote.isEmpty {
+                            Toggle(isOn: $includeNote) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("附上散步备注")
+                                        .font(.subheadline.weight(.medium))
+                                    Text("备注中的地址和姓名会原样显示。")
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
                             }
                         }
                     }
                     .warmCard(palette, padding: 16)
 
-                    if let renderedImage {
+                    if let image {
                         ShareLink(
-                            item: Image(uiImage: renderedImage),
-                            preview: SharePreview("带狗去 · \(dogNames) 的散步日记", image: Image(uiImage: renderedImage))
+                            item: Image(uiImage: image),
+                            preview: SharePreview("带狗去 · \(input.dogNames) 的散步日记", image: Image(uiImage: image))
                         ) {
                             Label("保存或分享 3:4 打卡卡片", systemImage: "square.and.arrow.up")
                                 .font(.headline)
@@ -136,18 +199,19 @@ struct WalkShareCardSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
             }
-            .task(id: "\(cardTheme.rawValue)-\(hideExactLocation)") {
-                renderCardImage()
+            .task(id: input) {
+                guard !Task.isCancelled else { return }
+                renderCardImage(for: input)
             }
         }
     }
 
-    private var shareCardCanvas: some View {
-        let isDark = (cardTheme == .ultraDark || cardTheme == .photo)
+    private func shareCardCanvas(for input: CardInput) -> some View {
+        let isDark = (input.theme == .ultraDark || input.theme == .photo)
         let fg: Color = isDark ? .white : Color(hex: "#26211B")!
         let subFg: Color = isDark ? .white.opacity(0.78) : Color(hex: "#6B6155")!
         let accent: Color = {
-            switch cardTheme {
+            switch input.theme {
             case .warmPaper: Color(hex: "#27855B")!
             case .oatLatte: Color(hex: "#7D5B42")!
             case .ultraDark: Color(hex: "#FF6B2B")!
@@ -171,12 +235,12 @@ struct WalkShareCardSheet: View {
             }
 
             VStack(alignment: .leading, spacing: 3) {
-                Text("带 \(dogNames) 去散步")
+                Text("带 \(input.dogNames) 去散步")
                     .font(.title2.bold())
                     .foregroundStyle(fg)
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
-                Text(hideExactLocation
+                Text(input.hideExactLocation
                      ? "\(walk.cityName ?? "户外小径") · 已开启位置隐私"
                      : (walk.placeName ?? walk.cityName ?? "户外散步"))
                     .font(.caption)
@@ -186,7 +250,7 @@ struct WalkShareCardSheet: View {
 
             // 中间抽象轨迹艺术画布（先脱敏再归一化，无底图门牌）
             AbstractRouteSilhouetteView(
-                points: sanitizedRoutePoints,
+                points: sanitizedRoutePoints(for: input),
                 strokeColor: accent,
                 placeholderColor: subFg
             )
@@ -200,13 +264,11 @@ struct WalkShareCardSheet: View {
                 Spacer()
                 cardStat(label: "距离", value: ChineseFormat.distance(walk.distanceMeters), fg: fg, sub: subFg)
                 Spacer()
-                let pee = events.filter { $0.type == .pee }.count
-                let poop = events.filter { $0.type == .poop }.count
-                cardStat(label: "排泄", value: "尿\(pee) · 便\(poop)", fg: fg, sub: subFg)
+                cardStat(label: "排泄", value: "尿\(input.peeCount) · 便\(input.poopCount)", fg: fg, sub: subFg)
             }
             .padding(.horizontal, 4)
 
-            if let note = walk.note, !note.isEmpty {
+            if let note = input.note {
                 Text("“\(note)”")
                     .font(.caption)
                     .foregroundStyle(subFg)
@@ -216,14 +278,14 @@ struct WalkShareCardSheet: View {
         .padding(20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
-            cardBackgroundLayer
+            cardBackgroundLayer(for: input)
         }
         .clipped()
     }
 
     @ViewBuilder
-    private var cardBackgroundLayer: some View {
-        switch cardTheme {
+    private func cardBackgroundLayer(for input: CardInput) -> some View {
+        switch input.theme {
         case .warmPaper:
             LinearGradient(colors: [Color(hex: "#FBF7EF")!, Color(hex: "#F2E9DA")!], startPoint: .topLeading, endPoint: .bottomTrailing)
         case .oatLatte:
@@ -231,7 +293,7 @@ struct WalkShareCardSheet: View {
         case .ultraDark:
             LinearGradient(colors: [Color(hex: "#191E28")!, Color(hex: "#0D1016")!], startPoint: .topLeading, endPoint: .bottomTrailing)
         case .photo:
-            if let data = coverPhotoData, let uiImg = UIImage(data: data) {
+            if let data = input.photo, let uiImg = UIImage(data: data) {
                 GeometryReader { geo in
                     Image(uiImage: uiImg)
                         .resizable()
@@ -260,15 +322,16 @@ struct WalkShareCardSheet: View {
     }
 
     @MainActor
-    private func renderCardImage() {
+    private func renderCardImage(for input: CardInput) {
+        guard input == cardInput else { return }
         let renderer = ImageRenderer(
-            content: shareCardCanvas
+            content: shareCardCanvas(for: input)
                 .frame(width: 360, height: 480)
                 .clipped()
                 .environment(\.locale, ChineseFormat.locale)
         )
         renderer.scale = 3.0
-        renderedImage = renderer.uiImage
+        renderedCard = (input, renderer.uiImage)
     }
 }
 

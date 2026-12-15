@@ -65,4 +65,13 @@ public enum SocializationCatalog {
     public static let watchQuickTitles: [String] = [
         "小型犬", "大型犬", "电动车", "小孩", "汽车近距离经过", "草地", "乘电梯", "外卖骑手"
     ]
+
+    /// 老备份或多设备合并后可能重名。内置名称沿用固定 ID，自定义项稳定选取同一 ID。
+    public static func watchCustomIDs(for items: [SocialItemDTO]) -> [String: UUID] {
+        let reserved = Set(builtinItems.map(\.title))
+        let custom = items.filter { !$0.builtin && !reserved.contains($0.title) }
+        return Dictionary(custom.map { ($0.title, $0.id) }, uniquingKeysWith: {
+            $0.uuidString < $1.uuidString ? $0 : $1
+        })
+    }
 }

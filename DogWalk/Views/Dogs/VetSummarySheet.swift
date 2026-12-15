@@ -11,7 +11,6 @@ struct VetSummarySheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettingsStore.self) private var settings
 
-    @Query(sort: \DogEntity.createdAt) private var allDogs: [DogEntity]
     @Query(sort: \WalkEntity.startDate, order: .reverse) private var walks: [WalkEntity]
     @Query(sort: \WalkEventEntity.timestamp, order: .reverse) private var allEvents: [WalkEventEntity]
     @Query(sort: \WeightEntryEntity.date) private var allWeights: [WeightEntryEntity]
@@ -22,17 +21,13 @@ struct VetSummarySheet: View {
         DogWalkThemePalette.resolve(spec: settings.uiLayout, systemScheme: colorScheme)
     }
 
-    private var allowUnassigned: Bool {
-        allDogs.count <= 1
-    }
-
     private var cutoff14Days: Date {
         ChineseFormat.calendar.date(byAdding: .day, value: -13, to: ChineseFormat.calendar.startOfDay(for: .now)) ?? .distantPast
     }
 
     private var recentWalks: [WalkEntity] {
         walks.filter {
-            ($0.dogIDs.contains(dog.id) || (allowUnassigned && $0.dogIDs.isEmpty)) &&
+            DogRecordScope(dog.id).includes(walkDogIDs: $0.dogIDs) &&
             $0.startDate >= cutoff14Days
         }
     }
@@ -40,7 +35,7 @@ struct VetSummarySheet: View {
     private var recentPoops: [WalkEventEntity] {
         allEvents.filter {
             $0.type == .poop &&
-            ($0.dogID == dog.id || (allowUnassigned && $0.dogID == nil)) &&
+            DogRecordScope(dog.id).includes(eventDogID: $0.dogID) &&
             $0.timestamp >= cutoff14Days
         }
     }
@@ -48,7 +43,7 @@ struct VetSummarySheet: View {
     private var recentPees: [WalkEventEntity] {
         allEvents.filter {
             $0.type == .pee &&
-            ($0.dogID == dog.id || (allowUnassigned && $0.dogID == nil)) &&
+            DogRecordScope(dog.id).includes(eventDogID: $0.dogID) &&
             $0.timestamp >= cutoff14Days
         }
     }

@@ -10,9 +10,7 @@ struct ImportPreviewSummary: Identifiable {
     let duplicateWalkCount: Int
 
     var isFullBackup: Bool {
-        envelope.isFullBackup == true ||
-        envelope.settings != nil ||
-        (!envelope.dogs.isEmpty && !envelope.walkers.isEmpty)
+        envelope.isBackupArchive
     }
 
     /// 仅当不是整库备份、且包含未归属狗狗的记录（如外部 GPX）时，提示默认指定狗狗。
@@ -23,10 +21,16 @@ struct ImportPreviewSummary: Identifiable {
 
 @MainActor
 enum TransferImportExportService {
-    private static let maxImportFileBytes = 100 * 1024 * 1024
-
-    /// 生成整库 `.dogwalk` 完整无损备份（含头像、压缩照片、自定义社会化项、旅行关联与应用设置）。
+    /// 兼容只接收单一 URL 的调用方，绝不把首卷作为完整备份返回。
     static func exportFullBackup(context: ModelContext) throws -> URL {
+        try exportBackupVolumes(context: context, singleFileOnly: true)[0]
+    }
+
+    static func exportBackupVolumes(
+        context: ModelContext,
+        includeMedia: Bool = true,
+        singleFileOnly: Bool = false
+    ) throws -> [URL] {
         let dogs = try context.fetch(FetchDescriptor<DogEntity>())
         let walkers = try context.fetch(FetchDescriptor<WalkerEntity>())
         let walks = try context.fetch(FetchDescriptor<WalkEntity>())
@@ -42,32 +46,38 @@ enum TransferImportExportService {
         let standaloneEvents = events.filter { $0.walkID == nil }.map { $0.toDTO() }
         let entriesByTrip = Dictionary(grouping: tripEntries, by: \.tripID)
 
-        let envelope = DogWalkTransferEnvelope(
-            isFullBackup: true,
-            dogs: dogs.map { $0.toDTO(includeMedia: true) },
-            walkers: walkers.map { $0.toDTO() },
-            walks: walks.map { $0.toDTO(events: eventsByWalk[$0.id] ?? [], includeMedia: true) },
-            standaloneEvents: standaloneEvents,
-            trips: trips.map { $0.toDTO(entries: (entriesByTrip[$0.id] ?? []).map { $0.toDTO(includeMedia: true) }) },
-            weights: weights.map { $0.toDTO() },
-            socialItems: socialItems.map { $0.toDTO() },
-            socialExposures: exposures.map { $0.toDTO() },
-            settings: AppSettingsStore.shared.exportBackupSettings()
+        let writer = try BackupVolumeWriter(
+            settings: AppSettingsStore.shared.exportBackupSettings(),
+            preferredSize: singleFileOnly ? TransferFile.packageLimit : 48 * 1024 * 1024
         )
-
-        let data = try DogWalkJSON.makeEncoder(prettyPrinted: false).encode(envelope)
-        let day = ChineseFormat.dayKey(.now)
-        let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("带狗去完整备份-\(day).dogwalk")
-        try data.write(to: outURL, options: .atomic)
-        return outURL
+        for dog in dogs {
+            if includeMedia, let avatar = dog.avatarData { try TransferFile.checkMediaSize([avatar]) }
+            try writer.append(dog.toDTO(includeMedia: includeMedia), to: \.dogs)
+        }
+        for walker in walkers { try writer.append(walker.toDTO(), to: \.walkers) }
+        for item in socialItems { try writer.append(item.toDTO(), to: \.socialItems) }
+        for walk in walks {
+            if includeMedia { try TransferFile.checkMediaSize(walk.inlinePhotoDatas) }
+            try writer.append(walk.toDTO(events: eventsByWalk[walk.id] ?? [], includeMedia: includeMedia), to: \.walks)
+        }
+        for event in standaloneEvents { try writer.append(event, to: \.standaloneEvents) }
+        for trip in trips {
+            let entries = entriesByTrip[trip.id] ?? []
+            if includeMedia { try TransferFile.checkMediaSize(entries.lazy.flatMap { $0.inlinePhotoDatas }) }
+            try writer.append(trip.toDTO(entries: entries.map { $0.toDTO(includeMedia: includeMedia) }), to: \.trips)
+        }
+        for weight in weights { try writer.append(weight.toDTO(), to: \.weights) }
+        for exposure in exposures { try writer.append(exposure.toDTO(), to: \.socialExposures) }
+        return try writer.finish(includeMedia: includeMedia, singleFileOnly: singleFileOnly)
     }
 
     static func exportSingleWalkPackage(_ walk: WalkEntity, events: [WalkEventEntity], dogDTOs: [DogProfileDTO]) throws -> URL {
+        try TransferFile.checkMediaSize(walk.inlinePhotoDatas)
         let dto = walk.toDTO(events: events.map { $0.toDTO() }, includeMedia: true)
         let envelope = DogWalkTransferEnvelope(isFullBackup: false, dogs: dogDTOs, walks: [dto])
         let data = try DogWalkJSON.makeEncoder(prettyPrinted: true).encode(envelope)
         let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("遛狗-\(ChineseFormat.dayKey(walk.startDate))-\(walk.id.uuidString.prefix(6)).dogwalk")
-        try data.write(to: outURL, options: .atomic)
+        try TransferFile.write(data, to: outURL)
         return outURL
     }
 
@@ -75,7 +85,7 @@ enum TransferImportExportService {
         let dto = walk.toDTO(events: events.map { $0.toDTO() })
         let gpx = GPXCodec.exportGPX(for: dto)
         let outURL = FileManager.default.temporaryDirectory.appendingPathComponent("遛狗-\(ChineseFormat.dayKey(walk.startDate))-\(walk.id.uuidString.prefix(6)).gpx")
-        try Data(gpx.utf8).write(to: outURL, options: .atomic)
+        try TransferFile.write(Data(gpx.utf8), to: outURL)
         return outURL
     }
 
@@ -83,10 +93,7 @@ enum TransferImportExportService {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
 
-        if let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize), size > maxImportFileBytes {
-            throw NSError(domain: "DogWalkImport", code: 2, userInfo: [NSLocalizedDescriptionKey: "导入文件超过 100 MB 大小上限。"])
-        }
-        let data = try Data(contentsOf: url)
+        let data = try TransferFile.read(url)
         let ext = url.pathExtension.lowercased()
 
         let envelope: DogWalkTransferEnvelope
@@ -112,7 +119,7 @@ enum TransferImportExportService {
         var newCount = 0
         var dupCount = 0
         for candidate in envelope.walks {
-            if DeduplicationEngine.findDuplicate(for: candidate, against: fingerprints) != nil {
+            if DeduplicationEngine.findDuplicate(for: candidate, against: fingerprints, checkTimeOverlap: !envelope.isBackupArchive) != nil {
                 dupCount += 1
             } else {
                 newCount += 1
@@ -233,12 +240,12 @@ enum TransferImportExportService {
         var existingExposureIDs = Set(existingExposures.map(\.id))
         // 用于防止同一 walk + item + timestamp 重复创建 SocialExposureEntity
         let envelopeExposureKeys: Set<String> = Set(envelope.socialExposures.map {
-            "\($0.dogID.uuidString)|\($0.itemID.uuidString)|\(Int($0.date.timeIntervalSince1970))"
+            "\($0.walkID?.uuidString ?? "")|\($0.dogID.uuidString)|\($0.itemID.uuidString)|\(Int($0.date.timeIntervalSince1970))"
         })
 
         var importedWalkIDs: [UUID] = []
         for walk in envelope.walks {
-            if let dup = DeduplicationEngine.findDuplicate(for: walk, against: fingerprints) {
+            if let dup = DeduplicationEngine.findDuplicate(for: walk, against: fingerprints, checkTimeOverlap: !envelope.isBackupArchive) {
                 switch dup {
                 case .exactID, .exactHealthKitID:
                     continue
@@ -280,7 +287,7 @@ enum TransferImportExportService {
 
             for ev in walk.events where !existingEventIDs.contains(ev.id) {
                 existingEventIDs.insert(ev.id)
-                let resolvedDogID = ev.dogID ?? dogIDs.first
+                let resolvedDogID = envelope.eventOwner(ev, in: walk, overrideDogIDs: overrideDogIDs)
                 context.insert(WalkEventEntity(
                     id: ev.id,
                     walkID: walk.id,
@@ -291,19 +298,20 @@ enum TransferImportExportService {
                     stoolScore: ev.stoolScore,
                     dogID: resolvedDogID,
                     socialItemID: ev.socialItemID,
-                    reaction: ev.reaction,
+                    reaction: SocialReaction.recorded(for: ev.type, choice: ev.reaction),
                     note: ev.note
                 ))
 
-                // 修复 P0-6：Apple Watch 回传的 .social 事件必须同步写入 SocialExposureEntity，否则不计入达标进度！
-                if ev.type == .social, let itemID = ev.socialItemID, let targetDogID = resolvedDogID {
-                    let dedupKey = "\(targetDogID.uuidString)|\(itemID.uuidString)|\(Int(ev.timestamp.timeIntervalSince1970))"
-                    if !envelopeExposureKeys.contains(dedupKey) {
+                // 手表回传需要补建社会化进度。整库只恢复已备份的进度，不能复活已删除的打卡。
+                if !envelope.isBackupArchive, ev.type == .social, let itemID = ev.socialItemID, let targetDogID = resolvedDogID {
+                    let dedupKey = "\(walk.id.uuidString)|\(targetDogID.uuidString)|\(itemID.uuidString)|\(Int(ev.timestamp.timeIntervalSince1970))"
+                    if !envelopeExposureKeys.contains(dedupKey), !existingExposureIDs.contains(ev.id) {
                         let exp = SocialExposureEntity(
+                            id: ev.id,
                             dogID: targetDogID,
                             itemID: itemID,
                             date: ev.timestamp,
-                            reaction: ev.reaction ?? .calm,
+                            reaction: ev.reaction ?? .pending,
                             walkID: walk.id,
                             note: ev.note
                         )
@@ -335,7 +343,7 @@ enum TransferImportExportService {
                 latitude: ev.latitude,
                 longitude: ev.longitude,
                 stoolScore: ev.stoolScore,
-                dogID: ev.dogID ?? overrideDogIDs?.first,
+                dogID: envelope.eventOwner(ev, in: nil, overrideDogIDs: overrideDogIDs),
                 socialItemID: ev.socialItemID,
                 reaction: ev.reaction,
                 note: ev.note

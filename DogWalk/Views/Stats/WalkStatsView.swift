@@ -12,7 +12,22 @@ struct WalkStatsView: View {
     @Query(sort: \WalkEventEntity.timestamp, order: .reverse) private var allEvents: [WalkEventEntity]
 
     @State private var period: StatsPeriod = .week
-    @State private var filterDogID: UUID? = nil
+    @State private var chosenScope: DogRecordScope?
+
+    private var filterDogID: UUID? {
+        if let chosenScope {
+            guard let id = chosenScope.dogID else { return nil }
+            if dogs.contains(where: { $0.id == id }) { return id }
+        }
+        return dogs.first { $0.id == settings.selectedDogID }?.id ?? dogs.first?.id
+    }
+
+    // 单犬且全部记录都属于它时，无需展示筛选器。
+    private var needsDogFilter: Bool {
+        guard let dog = dogs.first else { return false }
+        return dogs.count > 1 || walks.contains { !$0.dogIDs.contains(dog.id) }
+            || allEvents.contains { $0.dogID != dog.id }
+    }
     @State private var cachedReport: WalkAnalyticsReport = WalkAnalyticsEngine.buildReport(
         walks: [],
         events: [],
@@ -50,12 +65,12 @@ struct WalkStatsView: View {
                     }
                     .pickerStyle(.segmented)
 
-                    if dogs.count > 1 {
+                    if needsDogFilter {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                filterChip(title: "全部狗狗", selected: filterDogID == nil) { filterDogID = nil }
+                                filterChip(title: "全部记录", selected: filterDogID == nil) { chosenScope = DogRecordScope(nil) }
                                 ForEach(dogs) { dog in
-                                    filterChip(title: dog.name, selected: filterDogID == dog.id) { filterDogID = dog.id }
+                                    filterChip(title: dog.name, selected: filterDogID == dog.id) { chosenScope = DogRecordScope(dog.id) }
                                 }
                             }
                         }
@@ -163,8 +178,7 @@ struct WalkStatsView: View {
                 walks: walks.map { $0.toSummaryDTO() },
                 events: allEvents.map { $0.toDTO() },
                 dogID: filterDogID,
-                period: period,
-                includeUnassignedWhenFilteringDog: dogs.count <= 1
+                period: period
             )
         }
     }

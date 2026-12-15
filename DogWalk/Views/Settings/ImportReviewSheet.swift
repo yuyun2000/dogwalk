@@ -23,12 +23,19 @@ struct ImportReviewSheet: View {
             Form {
                 Section("文件概览") {
                     LabeledContent("文件名", value: preview.sourceFilename)
-                    LabeledContent("类型", value: preview.isFullBackup ? "全量备份恢复" : "单次 / 外部记录导入")
+                    LabeledContent("类型", value: preview.isFullBackup ? "备份恢复" : "单次 / 外部记录导入")
+                    if preview.isFullBackup && preview.sourceFilename.contains("-of-") {
+                        Text("本次仅恢复所选分卷。请按编号逐个导入全部文件。")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     LabeledContent("新增遛狗记录", value: "\(preview.newWalkCount) 条")
                     if preview.duplicateWalkCount > 0 {
                         LabeledContent("疑似重复记录", value: "\(preview.duplicateWalkCount) 条")
                             .foregroundStyle(.secondary)
-                        Toggle("仍强制导入时间重叠的记录", isOn: $forceImportOverlaps)
+                        if !preview.isFullBackup {
+                            Toggle("仍强制导入时间重叠的记录", isOn: $forceImportOverlaps)
+                        }
                     }
                     if !preview.envelope.dogs.isEmpty {
                         LabeledContent("包含狗狗档案", value: "\(preview.envelope.dogs.count) 只")
@@ -88,8 +95,8 @@ struct ImportReviewSheet: View {
             .navigationTitle(preview.isFullBackup ? "恢复备份确认" : "导入确认")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                // 仅当导入缺少狗狗归属的外部文件（如 GPX）时才默认预选第一只狗，绝不覆写多狗全量备份！
-                if preview.needsDogAssignment, let firstDog = dogs.first {
+                // 多犬家庭由用户选择，避免把外部记录默认分配给第一只。
+                if preview.needsDogAssignment, dogs.count == 1, let firstDog = dogs.first {
                     selectedDogIDs = [firstDog.id]
                 }
             }
@@ -116,7 +123,7 @@ struct ImportReviewSheet: View {
                                 forceImportTimeOverlaps: forceImportOverlaps,
                                 context: context
                             )
-                            session.statusBanner = preview.isFullBackup ? "已完成恢复，新增 \(count) 条遛狗记录" : "已导入 \(count) 条新遛狗记录"
+                            session.statusBanner = preview.isFullBackup ? "已恢复这个文件，新增 \(count) 条遛狗记录" : "已导入 \(count) 条新遛狗记录"
                             session.afterDataChanged(context: context)
                             dismiss()
                         } catch {

@@ -94,6 +94,7 @@ public enum WalkEventType: String, Codable, CaseIterable, Sendable {
 }
 
 public enum SocialReaction: String, Codable, CaseIterable, Sendable, Identifiable {
+    case pending
     case calm
     case curious
     case afraid
@@ -102,6 +103,7 @@ public enum SocialReaction: String, Codable, CaseIterable, Sendable, Identifiabl
 
     public var displayName: String {
         switch self {
+        case .pending: "待确认"
         case .calm: "平静"
         case .curious: "好奇"
         case .afraid: "害怕紧张"
@@ -110,6 +112,11 @@ public enum SocialReaction: String, Codable, CaseIterable, Sendable, Identifiabl
 
     public var isPositive: Bool {
         self == .calm || self == .curious
+    }
+
+    /// 快捷打点只证明遇见了该对象。没有选择反应时，留待主人确认。
+    public static func recorded(for type: WalkEventType, choice: SocialReaction?) -> SocialReaction? {
+        type == .social ? (choice ?? .pending) : nil
     }
 }
 

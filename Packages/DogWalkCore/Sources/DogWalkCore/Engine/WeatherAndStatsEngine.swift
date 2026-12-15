@@ -277,20 +277,15 @@ public enum WalkAnalyticsEngine {
             bucketDays = 14
         }
 
+        let scope = DogRecordScope(dogID)
         let filteredWalks = walks.filter { w in
-            let dogOK: Bool = {
-                guard let dogID else { return true }
-                return w.dogIDs.contains(dogID) || (includeUnassignedWhenFilteringDog && w.dogIDs.isEmpty)
-            }()
+            let dogOK = scope.includes(walkDogIDs: w.dogIDs) || (includeUnassignedWhenFilteringDog && w.dogIDs.isEmpty)
             let dateOK = (cutoff == nil || w.startDate >= cutoff!) && w.startDate < endOfToday
             return dogOK && dateOK
         }
 
         let filteredEvents = events.filter { e in
-            let dogOK: Bool = {
-                guard let dogID else { return true }
-                return e.dogID == dogID || (includeUnassignedWhenFilteringDog && e.dogID == nil)
-            }()
+            let dogOK = scope.includes(eventDogID: e.dogID) || (includeUnassignedWhenFilteringDog && e.dogID == nil)
             let dateOK = (cutoff == nil || e.timestamp >= cutoff!) && e.timestamp < endOfToday
             return dogOK && dateOK
         }

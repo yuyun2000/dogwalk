@@ -190,7 +190,8 @@ private actor AgentExportWorker {
         // 旅行日记（.json + .md；关闭类别时显式清空历史文件）
         var expectedTripFiles = Set<String>()
         if privacy.includeTrips {
-            for trip in snapshot.trips {
+            for original in snapshot.trips {
+                let trip = PrivacyRedactor.redact(trip: original)
                 let jsonRel = "trips/\(trip.id.uuidString).json"
                 let mdRel = "trips/\(trip.id.uuidString).md"
                 expectedTripFiles.insert(jsonRel)

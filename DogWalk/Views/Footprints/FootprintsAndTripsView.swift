@@ -23,8 +23,11 @@ struct FootprintsAndTripsView: View {
     @Query(sort: \TripEntity.startDate, order: .reverse) private var trips: [TripEntity]
 
     @State private var mode: Mode = .footprints
-    @State private var camera: MapCameraPosition = .userLocation(fallback: .automatic)
-    @State private var hasAppliedInitialNearbyCamera = false
+    @State private var camera: MapCameraPosition = .automatic
+    @State private var hasAppliedInitialCamera = false
+    @State private var locating = false
+    @State private var nearbyCoordinate: CLLocationCoordinate2D?
+    @State private var locationMessage: String?
     @State private var selectedPlaceID: String?
     @State private var showCreateTripSheet = false
 
@@ -81,29 +84,9 @@ struct FootprintsAndTripsView: View {
             .sheet(isPresented: $showCreateTripSheet) {
                 CreateTripSheet(allWalks: walks, existingTrips: trips)
             }
-            .onAppear {
-                if !hasAppliedInitialNearbyCamera {
-                    applyNearbyCamera(animated: false)
-                }
-                if settings.homeCoordinate == nil && session.latestLocation == nil {
-                    session.requestCurrentLocationOnce()
-                }
-            }
             .onChange(of: homeCoordKey) { _, _ in
                 if settings.homeCoordinate != nil {
-                    applyNearbyCamera(animated: true)
-                }
-            }
-            .onChange(of: session.latestLocation) { _, newLoc in
-                if !hasAppliedInitialNearbyCamera, let loc = newLoc {
-                    hasAppliedInitialNearbyCamera = true
-                    withAnimation {
-                        camera = .region(MKCoordinateRegion(
-                            center: loc.coordinate.wgs84ToMapDisplay,
-                            latitudinalMeters: 1600,
-                            longitudinalMeters: 1600
-                        ))
-                    }
+                    applyDefaultCamera(animated: true)
                 }
             }
             .task(id: refreshKey) {
@@ -128,38 +111,28 @@ struct FootprintsAndTripsView: View {
                     if lines.count >= 60 { break }
                 }
                 cachedPolylines = lines
-                if !hasAppliedInitialNearbyCamera {
-                    applyNearbyCamera(animated: false)
+                if !hasAppliedInitialCamera {
+                    applyDefaultCamera(animated: false)
                 }
             }
         }
     }
 
-    /// 默认定位到「附近 1.6 km」街道级视图（优先级：常住地 → 当前定位 → 最近一次带轨迹的遛狗），绝不默认摊开整张全国地图。
-    private func applyNearbyCamera(animated: Bool) {
-        let targetCoord: CLLocationCoordinate2D? = {
-            if let home = settings.homeCoordinate, home.isValid {
-                return home.mapDisplayCoordinate
-            }
-            if let loc = session.latestLocation {
-                return loc.coordinate.wgs84ToMapDisplay
-            }
-            if let recent = walks.first(where: { $0.geoBounds != nil })?.geoBounds?.center {
-                return recent.mapDisplayCoordinate
-            }
-            return nil
-        }()
+    /// 浏览足迹只使用常住地或历史轨迹，不为初始视角申请定位。
+    private func applyDefaultCamera(animated: Bool) {
+        clearSelection()
+        let home = settings.homeCoordinate
+        let recent = walks.lazy.compactMap { $0.geoBounds?.center }.first(where: \.isValid)
+        guard let center = home?.isValid == true ? home : recent else { return }
+        hasAppliedInitialCamera = true
+        focus(on: center.mapDisplayCoordinate, animated: animated)
+    }
 
-        guard let center = targetCoord else {
-            camera = .userLocation(fallback: .automatic)
-            return
-        }
-
-        hasAppliedInitialNearbyCamera = true
+    private func focus(on center: CLLocationCoordinate2D, meters: Double = 1600, animated: Bool = true) {
         let region = MKCoordinateRegion(
             center: center,
-            latitudinalMeters: 1600,
-            longitudinalMeters: 1600
+            latitudinalMeters: meters,
+            longitudinalMeters: meters
         )
         if animated {
             withAnimation { camera = .region(region) }
@@ -168,7 +141,43 @@ struct FootprintsAndTripsView: View {
         }
     }
 
+    private func clearSelection() {
+        locating = false
+        locationMessage = nil
+        nearbyCoordinate = nil
+        selectedPlaceID = nil
+    }
+
+    private func select(_ place: PlaceCluster) {
+        clearSelection()
+        selectedPlaceID = place.id
+        if let center = place.centroid {
+            focus(on: center.mapDisplayCoordinate, meters: 1200)
+        }
+    }
+
+    private func requestNearby() {
+        clearSelection()
+        if session.locationAuthStatus == .denied || session.locationAuthStatus == .restricted {
+            locationMessage = "定位未开启。仍可查看历史足迹，想看附近可在系统设置中允许定位。"
+            return
+        }
+        locating = true
+        session.requestCurrentLocationOnce()
+        showNearbyIfReady()
+    }
+
+    private func showNearbyIfReady() {
+        guard locating, session.locationAuthStatus == .authorizedWhenInUse || session.locationAuthStatus == .authorizedAlways,
+              let loc = session.latestLocation, loc.horizontalAccuracy >= 0,
+              abs(loc.timestamp.timeIntervalSinceNow) <= 120 else { return }
+        locating = false
+        nearbyCoordinate = loc.coordinate.wgs84ToMapDisplay
+        focus(on: loc.coordinate.wgs84ToMapDisplay)
+    }
+
     private func applyOverviewCamera() {
+        clearSelection()
         var coords: [CLLocationCoordinate2D] = cachedClusters.compactMap { place in
             place.centroid?.mapDisplayCoordinate
         }
@@ -176,7 +185,7 @@ struct FootprintsAndTripsView: View {
             coords.append(home.mapDisplayCoordinate)
         }
         guard !coords.isEmpty else {
-            applyNearbyCamera(animated: true)
+            applyDefaultCamera(animated: true)
             return
         }
         if coords.count == 1, let only = coords.first {
@@ -209,7 +218,12 @@ struct FootprintsAndTripsView: View {
             VStack(spacing: 14) {
                 ZStack(alignment: .bottomTrailing) {
                     Map(position: $camera) {
-                        UserAnnotation()
+                        if let nearbyCoordinate {
+                            Annotation("上次定位", coordinate: nearbyCoordinate) {
+                                Circle().fill(.blue).frame(width: 14, height: 14)
+                                    .overlay(Circle().stroke(.white, lineWidth: 2))
+                            }
+                        }
 
                         ForEach(cachedPolylines) { line in
                             MapPolyline(coordinates: line.coords)
@@ -222,8 +236,7 @@ struct FootprintsAndTripsView: View {
                                 coordinate: home.mapDisplayCoordinate
                             ) {
                                 Button {
-                                    selectedPlaceID = nil
-                                    applyNearbyCamera(animated: true)
+                                    applyDefaultCamera(animated: true)
                                 } label: {
                                     HomeMapPinView()
                                 }
@@ -236,14 +249,7 @@ struct FootprintsAndTripsView: View {
                                 let displayCoord = centroid.mapDisplayCoordinate
                                 Annotation(place.title, coordinate: displayCoord) {
                                     Button {
-                                        selectedPlaceID = place.id
-                                        withAnimation {
-                                            camera = .region(MKCoordinateRegion(
-                                                center: displayCoord,
-                                                latitudinalMeters: 1200,
-                                                longitudinalMeters: 1200
-                                            ))
-                                        }
+                                        select(place)
                                     } label: {
                                         Text("\(place.visitCount)")
                                             .font(.caption2.bold())
@@ -262,24 +268,33 @@ struct FootprintsAndTripsView: View {
                     }
                     .mapStyle(.standard(elevation: .realistic))
                     .mapControls {
-                        MapUserLocationButton()
                         MapCompass()
                         MapScaleView()
                     }
 
                     // 右下角「附近 / 全景」快捷视角切换
                     HStack(spacing: 6) {
-                        Button {
-                            selectedPlaceID = nil
-                            applyNearbyCamera(animated: true)
-                        } label: {
-                            Label(settings.homeCoordinate != nil ? "家附近" : "附近", systemImage: settings.homeCoordinate != nil ? "house.fill" : "location.fill")
+                        if settings.homeCoordinate != nil {
+                            Button {
+                                applyDefaultCamera(animated: true)
+                            } label: {
+                                Image(systemName: "house.fill")
+                                    .font(.caption)
+                                    .frame(width: 32, height: 32)
+                                    .background(.ultraThinMaterial, in: Circle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("家附近")
+                        }
+                        Button(action: requestNearby) {
+                            Label(locating ? "定位中" : "附近", systemImage: "location.fill")
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 10)
                                 .padding(.vertical, 6)
                                 .background(.ultraThinMaterial, in: Capsule())
                         }
                         .buttonStyle(.plain)
+                        .disabled(locating)
 
                         if cachedClusters.count >= 2 || (cachedClusters.count >= 1 && settings.homeCoordinate != nil) {
                             Button {
@@ -298,6 +313,28 @@ struct FootprintsAndTripsView: View {
                 }
                 .frame(height: 320)
                 .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
+                .onChange(of: session.locationAuthStatus) { _, status in
+                    if locating, status != .notDetermined { requestNearby() }
+                }
+                .onChange(of: session.latestLocation) { _, _ in showNearbyIfReady() }
+                .task(id: locating && session.locationAuthStatus != .notDetermined) {
+                    guard locating, session.locationAuthStatus != .notDetermined else { return }
+                    try? await Task.sleep(for: .seconds(12))
+                    guard !Task.isCancelled, locating else { return }
+                    locating = false
+                    locationMessage = "暂时无法定位，请稍后再试。"
+                }
+                .onDisappear { locating = false }
+
+                if let locationMessage {
+                    Text(locationMessage)
+                        .font(.caption)
+                        .foregroundStyle(palette.secondaryText)
+                }
+
+                if let selected = cachedClusters.first(where: { $0.id == selectedPlaceID }) {
+                    PlaceSocialRecap(place: selected, palette: palette)
+                }
 
                 HStack(spacing: 10) {
                     footprintMetric(title: "去过地点", value: "\(cachedClusters.count) 处", icon: "mappin.and.ellipse")
@@ -329,16 +366,7 @@ struct FootprintsAndTripsView: View {
                     } else {
                         ForEach(cachedClusters) { place in
                             Button {
-                                selectedPlaceID = place.id
-                                if let centroid = place.centroid {
-                                    withAnimation {
-                                        camera = .region(MKCoordinateRegion(
-                                            center: centroid.mapDisplayCoordinate,
-                                            latitudinalMeters: 1200,
-                                            longitudinalMeters: 1200
-                                        ))
-                                    }
-                                }
+                                select(place)
                             } label: {
                                 HStack(spacing: 12) {
                                     Image(systemName: "mappin.circle.fill")
@@ -485,6 +513,48 @@ struct FootprintsAndTripsView: View {
         .padding(14)
         .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous).stroke(Color.orange.opacity(0.32), lineWidth: 1))
+    }
+}
+
+/// 只有选中地点才查询社会化打点，反馈始终跟随用户补选的反应。
+private struct PlaceSocialRecap: View {
+    let place: PlaceCluster
+    let palette: DogWalkThemePalette
+    @Query(filter: #Predicate<WalkEventEntity> { $0.typeRaw == "social" && $0.walkID != nil })
+    private var events: [WalkEventEntity]
+    @Query private var items: [SocialItemEntity]
+    @Query private var dogs: [DogEntity]
+
+    var body: some View {
+        let nearby = PlaceClusterEngine.recentSocialEvents(for: place, events: events.map { $0.toDTO() })
+        if !nearby.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("\(place.title) · 最近的社会化接触")
+                    .font(.subheadline.weight(.semibold))
+                Text("仅显示距标记 200 米内的打点")
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+                ForEach(nearby) { event in
+                    let title = items.first { $0.id == event.socialItemID }?.title ?? event.note ?? "社会化接触"
+                    let dog = dogs.first { $0.id == event.dogID }?.name
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(title).font(.subheadline).lineLimit(2)
+                            Text([dog, ChineseFormat.dateTime(event.timestamp)].compactMap { $0 }.joined(separator: " · "))
+                                .font(.caption)
+                                .foregroundStyle(palette.secondaryText)
+                        }
+                        Spacer()
+                        Text((event.reaction ?? .pending).displayName)
+                            .font(.subheadline.weight(.medium))
+                            .foregroundStyle(event.reaction == .afraid ? Color.orange : palette.primaryText)
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+            }
+            .foregroundStyle(palette.primaryText)
+            .warmCard(palette, padding: 14)
+        }
     }
 }
 

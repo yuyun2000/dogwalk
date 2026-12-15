@@ -37,7 +37,8 @@ public enum DeduplicationEngine {
     public static func findDuplicate(
         for candidate: WalkRecordDTO,
         against existing: [ExistingWalkFingerprint],
-        overlapThreshold: Double = 0.7
+        overlapThreshold: Double = 0.7,
+        checkTimeOverlap: Bool = true
     ) -> DuplicateMatch? {
         for item in existing {
             if item.id == candidate.id {
@@ -48,6 +49,8 @@ public enum DeduplicationEngine {
             }
         }
 
+        // 整库恢复时保留原有的不同记录，按时间去重会吞掉不同分卷中的重叠散步。
+        guard checkTimeOverlap else { return nil }
         let candDogs = Set(candidate.dogIDs)
         let candCoord: GeoCoordinate? = candidate.points.first.map { GeoCoordinate(latitude: $0.latitude, longitude: $0.longitude) } ?? candidate.bounds?.center
 

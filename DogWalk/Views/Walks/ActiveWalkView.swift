@@ -32,6 +32,13 @@ struct ActiveWalkView: View {
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
+                if let notice = session.recordingNotice {
+                    Label(notice, systemImage: "info.circle")
+                        .font(.footnote)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(palette.card)
+                }
                 if isLocationDenied {
                     locationDeniedBanner
                 }
@@ -72,13 +79,13 @@ struct ActiveWalkView: View {
                     let noteText = finishNote.isEmpty ? nil : finishNote
                     Task {
                         _ = await session.finishWalk(note: noteText)
-                        dismiss()
+                        if !session.isRecording { dismiss() }
                     }
                 }
                 Button("放弃本次", role: .destructive) {
                     Task {
                         await session.discardActiveWalk()
-                        dismiss()
+                        if !session.isRecording { dismiss() }
                     }
                 }
                 Button("继续遛", role: .cancel) {}
@@ -93,7 +100,7 @@ struct ActiveWalkView: View {
                     session.autoEndSuggestion = nil
                     Task {
                         _ = await session.finishWalk()
-                        dismiss()
+                        if !session.isRecording { dismiss() }
                     }
                 }
                 Button("继续遛狗", role: .cancel) {
@@ -383,7 +390,7 @@ struct QuickSocialPickerSheet: View {
     let onPick: (SocialItemEntity, SocialReaction) -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var reaction: SocialReaction = .calm
+    @State private var reaction: SocialReaction = .pending
     @State private var searchText = ""
 
     private var filtered: [SocialItemEntity] {
@@ -400,7 +407,12 @@ struct QuickSocialPickerSheet: View {
                     }
                 }
                 .pickerStyle(.segmented)
-                .padding()
+                .padding(.horizontal)
+                .padding(.top)
+                Text("点下方项目即可记录，反应可以回家后再选。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.vertical, 6)
 
                 List(filtered) { item in
                     Button {

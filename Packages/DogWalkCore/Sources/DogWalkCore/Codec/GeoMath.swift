@@ -31,11 +31,17 @@ public enum GeoMath {
         to candidate: RoutePoint,
         minStepMeters: Double = 2.5,
         maxPlausibleSpeedMPS: Double = 12.0,
-        reanchorGapSeconds: Double = 25.0
+        reanchorGapSeconds: Double = 25.0,
+        resumedAtOffset: TimeInterval? = nil
     ) -> StepDecision {
         guard GeoCoordinate(latitude: candidate.latitude, longitude: candidate.longitude).isValid,
               candidate.timestampOffsetSeconds.isFinite else {
             return .reject
+        }
+        if let resumedAtOffset {
+            // Ignore queued fixes from the pause and start a new distance segment.
+            guard candidate.timestampOffsetSeconds >= resumedAtOffset else { return .reject }
+            if prev.timestampOffsetSeconds < resumedAtOffset { return .acceptAsReanchor }
         }
         let seg = distanceMeters(
             from: GeoCoordinate(latitude: prev.latitude, longitude: prev.longitude),

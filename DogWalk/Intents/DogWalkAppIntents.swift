@@ -68,7 +68,10 @@ struct StartDogWalkIntent: AppIntent {
             puppyCapMinutes: guide?.singleWalkCapMinutes,
             presentSheet: true
         )
-        let label = target?.name ?? "狗狗"
+        guard WalkSessionManager.shared.isRecording else {
+            return .result(dialog: "没能开始记录，请打开带狗去查看提示。")
+        }
+        let label = WalkSessionManager.shared.activeDogName
         return .result(dialog: "已开始带 \(label) 遛狗，正在记录轨迹。")
     }
 }
@@ -90,9 +93,9 @@ struct EndDogWalkIntent: AppIntent {
         if let saved {
             summary = "已结束遛狗：时长 \(ChineseFormat.duration(TimeInterval(saved.activeSeconds)))，距离 \(ChineseFormat.distance(saved.distanceMeters))。"
         } else if wasWatch {
-            summary = "已通知 Apple Watch 结束遛狗，完整轨迹将自动同步至 iPhone。"
+            summary = "已请求结束，请在 Apple Watch 确认是否保存成功。"
         } else {
-            summary = "已结束本次遛狗。"
+            summary = "未能保存，请打开带狗去重试。"
         }
         return .result(value: summary, dialog: "\(summary)")
     }
@@ -117,14 +120,13 @@ struct LogPeeIntent: AppIntent {
         let dogs = (try? context.fetch(FetchDescriptor<DogEntity>())) ?? []
         let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
 
-        if WalkSessionManager.shared.isRecording {
-            WalkSessionManager.shared.logQuickEvent(type: .pee, dogID: target?.id, note: note)
-        } else {
-            context.insert(WalkEventEntity(walkID: nil, type: .pee, timestamp: .now, dogID: target?.id, note: note))
-            PersistenceHelper.save(context)
-            WalkSessionManager.shared.afterDataChanged(context: context)
+        guard WalkSessionManager.shared.logQuickEvent(type: .pee, dogID: target?.id, note: note) != nil else {
+            return .result(dialog: "未能保存，请打开带狗去查看提示。")
         }
-        let name = target?.name ?? "狗狗"
+        if WalkSessionManager.shared.isRecording && WalkSessionManager.shared.activeSource == .watch {
+            return .result(dialog: "已发给手表，请在手表上确认。")
+        }
+        let name = WalkSessionManager.shared.isRecording ? WalkSessionManager.shared.activeDogName : (target?.name ?? "我的狗狗")
         return .result(dialog: "已为 \(name) 记录一次尿尿。")
     }
 }
@@ -152,14 +154,13 @@ struct LogPoopIntent: AppIntent {
         let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
 
         let safeScore = stoolScore.flatMap { (1...7).contains($0) ? $0 : nil }
-        if WalkSessionManager.shared.isRecording {
-            WalkSessionManager.shared.logQuickEvent(type: .poop, stoolScore: safeScore, dogID: target?.id, note: note)
-        } else {
-            context.insert(WalkEventEntity(walkID: nil, type: .poop, timestamp: .now, stoolScore: safeScore, dogID: target?.id, note: note))
-            PersistenceHelper.save(context)
-            WalkSessionManager.shared.afterDataChanged(context: context)
+        guard WalkSessionManager.shared.logQuickEvent(type: .poop, stoolScore: safeScore, dogID: target?.id, note: note) != nil else {
+            return .result(dialog: "未能保存，请打开带狗去查看提示。")
         }
-        let name = target?.name ?? "狗狗"
+        if WalkSessionManager.shared.isRecording && WalkSessionManager.shared.activeSource == .watch {
+            return .result(dialog: "已发给手表，请在手表上确认。")
+        }
+        let name = WalkSessionManager.shared.isRecording ? WalkSessionManager.shared.activeDogName : (target?.name ?? "我的狗狗")
         let scoreDesc = safeScore.map { "（性状 \($0) 分）" } ?? ""
         return .result(dialog: "已为 \(name) 记录一次便便\(scoreDesc)。")
     }
@@ -218,11 +219,11 @@ struct GetTodayWalkSummaryIntent: AppIntent {
         let startOfDay = ChineseFormat.calendar.startOfDay(for: .now)
         let allWalks = (try? context.fetch(FetchDescriptor<WalkEntity>())) ?? []
         let walks = allWalks.filter { w in
-            w.startDate >= startOfDay && (targetID == nil || w.dogIDs.contains(targetID!) || (dogs.count <= 1 && w.dogIDs.isEmpty))
+            w.startDate >= startOfDay && DogRecordScope(targetID).includes(walkDogIDs: w.dogIDs)
         }
         let events = (try? context.fetch(FetchDescriptor<WalkEventEntity>())) ?? []
         let lastPoop = events
-            .filter { $0.type == .poop && (targetID == nil || $0.dogID == targetID || (dogs.count <= 1 && $0.dogID == nil)) }
+            .filter { $0.type == .poop && DogRecordScope(targetID).includes(eventDogID: $0.dogID) }
             .max(by: { $0.timestamp < $1.timestamp })?.timestamp
 
         let totalSec = walks.reduce(0) { $0 + $1.activeSeconds }
@@ -251,7 +252,7 @@ struct GetLastPoopIntent: AppIntent {
         let targetID = target?.id
         let events = (try? context.fetch(FetchDescriptor<WalkEventEntity>())) ?? []
         guard let last = events
-            .filter({ $0.type == .poop && (targetID == nil || $0.dogID == targetID || (dogs.count <= 1 && $0.dogID == nil)) })
+            .filter({ $0.type == .poop && DogRecordScope(targetID).includes(eventDogID: $0.dogID) })
             .max(by: { $0.timestamp < $1.timestamp }) else {
             return .result(value: "暂无便便记录。", dialog: "目前还没有便便记录。")
         }

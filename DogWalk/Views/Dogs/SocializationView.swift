@@ -16,6 +16,7 @@ struct SocializationView: View {
     @State private var selectedCategory: String = "全部"
     @State private var loggingItem: SocialItemEntity?
     @State private var showAddCustomSheet = false
+    @State private var showAllPending = false
     @State private var customItemToDelete: SocialItemEntity?
 
     private var palette: DogWalkThemePalette {
@@ -29,6 +30,11 @@ struct SocializationView: View {
     private var filteredItems: [SocialItemEntity] {
         if selectedCategory == "全部" { return items }
         return items.filter { $0.category == selectedCategory }
+    }
+
+    private var pendingExposures: [SocialExposureEntity] {
+        let visibleIDs = Set(filteredItems.map(\.id))
+        return dogExposures.filter { $0.reaction == .pending && visibleIDs.contains($0.itemID) }
     }
 
     var body: some View {
@@ -62,11 +68,38 @@ struct SocializationView: View {
                         Text(stage.badgeText)
                             .font(.subheadline.weight(.semibold))
                             .foregroundStyle(.purple)
-                        Text("点任意项目即可记录一次接触或管理历史打卡；每项达到 3 次平静/好奇体验即亮起达标标记。")
+                        Text("点项目可记录或修改反应。每项累计 3 次平静或好奇就会点亮。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
                     .padding(.vertical, 4)
+                }
+
+                let pending = pendingExposures
+                if !pending.isEmpty {
+                    Section {
+                        ForEach(pending.prefix(showAllPending ? pending.count : 3)) { exposure in
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(items.first { $0.id == exposure.itemID }?.title ?? "社会化接触")
+                                    Text(ChineseFormat.dateTime(exposure.date))
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                }
+                                Spacer()
+                                SocialReactionMenu(exposure: exposure)
+                            }
+                        }
+                        if pending.count > 3 {
+                            Button(showAllPending ? "收起" : "查看全部 \(pending.count) 次") {
+                                showAllPending.toggle()
+                            }
+                        }
+                    } header: {
+                        Text("补记反应 · \(pending.count)")
+                    } footer: {
+                        Text("想不起来可以跳过。待确认的接触不会计入达标次数。")
+                    }
                 }
 
                 ForEach(filteredItems) { item in
@@ -187,15 +220,26 @@ struct AddCustomSocialItemSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var context
     @Environment(WalkSessionManager.self) private var session
+    @Query private var items: [SocialItemEntity]
 
     @State private var title = ""
     @State private var category = "人"
+    @State private var saveFailed = false
+    private var trimmedTitle: String { title.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var isDuplicate: Bool {
+        items.contains { $0.title.localizedCaseInsensitiveCompare(trimmedTitle) == .orderedSame }
+    }
 
     var body: some View {
         NavigationStack {
             Form {
                 Section("自定义社会化接触项") {
                     TextField("例如：扫地机器人 / 地铁站口 / 电梯镜子", text: $title)
+                    if isDuplicate {
+                        Text("清单里已有这个名称，请换一个。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
                     Picker("所属分类", selection: $category) {
                         ForEach(SocializationCatalog.categories, id: \.self) { cat in
                             Text(cat).tag(cat)
@@ -205,6 +249,9 @@ struct AddCustomSocialItemSheet: View {
             }
             .navigationTitle("新增自定义项目")
             .navigationBarTitleDisplayMode(.inline)
+            .alert("未能添加，请重试", isPresented: $saveFailed) {
+                Button("知道了", role: .cancel) {}
+            }
             .onAppear {
                 category = defaultCategory
             }
@@ -212,20 +259,64 @@ struct AddCustomSocialItemSheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("添加") {
-                        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !trimmed.isEmpty else { return }
-                        context.insert(SocialItemEntity(category: category, title: trimmed, builtin: false, sortOrder: nextSortOrder))
-                        _ = PersistenceHelper.save(context)
-                        session.syncDogsCatalogToWatch()
+                        guard !trimmedTitle.isEmpty, !isDuplicate else { return }
+                        let item = SocialItemEntity(category: category, title: trimmedTitle, builtin: false, sortOrder: nextSortOrder)
+                        context.insert(item)
+                        guard PersistenceHelper.save(context) else {
+                            context.delete(item)
+                            saveFailed = true
+                            return
+                        }
                         session.afterDataChanged(context: context)
                         dismiss()
                     }
                     .fontWeight(.semibold)
-                    .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(trimmedTitle.isEmpty || isDuplicate)
                 }
             }
         }
         .presentationDetents([.medium])
+    }
+}
+
+private struct SocialReactionMenu: View {
+    let exposure: SocialExposureEntity
+    @Environment(\.modelContext) private var context
+    @Environment(WalkSessionManager.self) private var session
+    @State private var saveFailed = false
+
+    var body: some View {
+        Menu {
+            ForEach(SocialReaction.allCases) { choice in
+                Button {
+                    do {
+                        try SocialHistory.update(exposure, reaction: choice, in: context)
+                        session.afterDataChanged(context: context)
+                    } catch {
+                        saveFailed = true
+                    }
+                } label: {
+                    if choice == exposure.reaction {
+                        Label(choice.displayName, systemImage: "checkmark")
+                    } else {
+                        Text(choice.displayName)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Text(exposure.reaction.displayName)
+                Image(systemName: "chevron.down")
+                    .font(.caption2)
+            }
+            .font(.subheadline.weight(.medium))
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("修改反应，当前为\(exposure.reaction.displayName)")
+        .alert("未能保存反应，请重试", isPresented: $saveFailed) {
+            Button("知道了", role: .cancel) {}
+        }
     }
 }
 
@@ -239,7 +330,8 @@ struct LogSocialExposureSheet: View {
 
     @Query(sort: \SocialExposureEntity.date, order: .reverse) private var allExposures: [SocialExposureEntity]
 
-    @State private var reaction: SocialReaction = .calm
+    @State private var reaction: SocialReaction = .pending
+    @State private var saveFailed = false
     @State private var note = ""
 
     private var itemHistory: [SocialExposureEntity] {
@@ -260,13 +352,12 @@ struct LogSocialExposureSheet: View {
                 }
 
                 if !itemHistory.isEmpty {
-                    Section("历史记录（左滑可撤销误点，共 \(itemHistory.count) 次）") {
+                    Section("历史记录 · \(itemHistory.count) 次，可改反应或左滑删除") {
                         ForEach(itemHistory) { exp in
                             HStack {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(exp.reaction.displayName)
-                                        .font(.subheadline.weight(.medium))
-                                        .foregroundStyle(exp.reaction.isPositive ? Color.accentColor : .orange)
+                                    Text(ChineseFormat.dateTime(exp.date))
+                                        .font(.subheadline.monospacedDigit())
                                     if let expNote = exp.note, !expNote.isEmpty {
                                         Text(expNote)
                                             .font(.caption)
@@ -274,16 +365,28 @@ struct LogSocialExposureSheet: View {
                                     }
                                 }
                                 Spacer()
-                                Text(ChineseFormat.dateTime(exp.date))
-                                    .font(.caption.monospacedDigit())
-                                    .foregroundStyle(.secondary)
+                                SocialReactionMenu(exposure: exp)
                             }
                         }
                         .onDelete { offsets in
-                            for idx in offsets {
-                                context.delete(itemHistory[idx])
+                            let history = itemHistory
+                            guard !context.hasChanges || PersistenceHelper.save(context),
+                                  let events = try? context.fetch(FetchDescriptor<WalkEventEntity>()) else {
+                                saveFailed = true
+                                return
                             }
-                            _ = PersistenceHelper.save(context)
+                            for idx in offsets {
+                                let exposure = history[idx]
+                                if let event = SocialHistory.linkedEvent(for: exposure, among: events) {
+                                    context.delete(event)
+                                }
+                                context.delete(exposure)
+                            }
+                            guard PersistenceHelper.save(context) else {
+                                context.rollback()
+                                saveFailed = true
+                                return
+                            }
                             session.afterDataChanged(context: context)
                         }
                     }
@@ -291,20 +394,28 @@ struct LogSocialExposureSheet: View {
             }
             .navigationTitle("记录社会化体验")
             .navigationBarTitleDisplayMode(.inline)
+            .alert("未能保存，请重试", isPresented: $saveFailed) {
+                Button("知道了", role: .cancel) {}
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("关闭") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") {
+                    Button("新增一次") {
                         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                        context.insert(SocialExposureEntity(
+                        let exposure = SocialExposureEntity(
                             dogID: dog.id,
                             itemID: item.id,
                             date: .now,
                             reaction: reaction,
                             walkID: session.isRecording ? session.activeWalkID : nil,
                             note: trimmed.isEmpty ? nil : trimmed
-                        ))
-                        _ = PersistenceHelper.save(context)
+                        )
+                        context.insert(exposure)
+                        guard PersistenceHelper.save(context) else {
+                            context.delete(exposure)
+                            saveFailed = true
+                            return
+                        }
                         session.afterDataChanged(context: context)
                         dismiss()
                     }

@@ -45,6 +45,22 @@ public struct TripSuggestion: Identifiable, Equatable, Sendable {
 }
 
 public enum PlaceClusterEngine {
+    /// 只展示这个地点所属遛狗中的实地打点，不能用遛狗中心或地名补全缺失坐标。
+    public static func recentSocialEvents(for place: PlaceCluster, events: [WalkEventDTO]) -> [WalkEventDTO] {
+        guard let center = place.centroid, center.isValid else { return [] }
+        let walks = Set(place.walkIDs)
+        let nearby = events.filter { event in
+            guard event.type == .social, let id = event.walkID, walks.contains(id),
+                  let lat = event.latitude, let lon = event.longitude else { return false }
+            let point = GeoCoordinate(latitude: lat, longitude: lon)
+            return point.isValid && GeoMath.distanceMeters(from: center, to: point) <= 200
+        }
+        return Array(nearby.sorted {
+            if $0.timestamp != $1.timestamp { return $0.timestamp > $1.timestamp }
+            return $0.id.uuidString < $1.id.uuidString
+        }.prefix(3))
+    }
+
     /// 将所有带坐标或边界框的遛狗记录按中心点距离（默认 400 m）聚合成常去地点。
     /// 支持传入轻量摘要 DTO（仅有 `bounds` 而无 `points`），无需解码全部轨迹点。
     public static func cluster(

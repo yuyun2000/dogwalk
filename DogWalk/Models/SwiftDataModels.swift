@@ -461,7 +461,7 @@ final class SocialExposureEntity {
     var dogID: UUID = UUID()
     var itemID: UUID = UUID()
     var date: Date = Date()
-    var reactionRaw: String = SocialReaction.calm.rawValue
+    var reactionRaw: String = SocialReaction.pending.rawValue
     var walkID: UUID?
     var note: String?
 
@@ -484,7 +484,7 @@ final class SocialExposureEntity {
     }
 
     var reaction: SocialReaction {
-        get { SocialReaction(rawValue: reactionRaw) ?? .calm }
+        get { SocialReaction(rawValue: reactionRaw) ?? .pending }
         set { reactionRaw = newValue.rawValue }
     }
 

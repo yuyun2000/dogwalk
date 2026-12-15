@@ -46,6 +46,15 @@ private struct WalkGPXTransferFile: Transferable, Sendable {
     }
 }
 
+extension WalkEntity {
+    func participantNames(in dogs: [DogEntity]) -> String {
+        guard !dogIDs.isEmpty else { return "未指定" }
+        var names = dogs.filter { dogIDs.contains($0.id) }.map(\.name)
+        if names.count < dogIDs.count { names.append("历史档案") }
+        return names.joined(separator: "、")
+    }
+}
+
 struct WalkDetailView: View {
     @Bindable var walk: WalkEntity
 
@@ -228,12 +237,10 @@ struct WalkDetailView: View {
     }
 
     private func deleteEventAndMatchingExposure(_ ev: WalkEventEntity) {
-        if ev.type == .social, let itemID = ev.socialItemID,
-           let exposures = try? context.fetch(FetchDescriptor<SocialExposureEntity>()) {
-            let candidates = exposures.filter { $0.walkID == walk.id && $0.itemID == itemID }
-            if let closest = candidates.min(by: { abs($0.date.timeIntervalSince(ev.timestamp)) < abs($1.date.timeIntervalSince(ev.timestamp)) }) {
-                context.delete(closest)
-            }
+        if ev.type == .social,
+           let exposures = try? context.fetch(FetchDescriptor<SocialExposureEntity>()),
+           let linked = SocialHistory.linkedExposure(for: ev, among: exposures) {
+            context.delete(linked)
         }
         context.delete(ev)
         walk.updatedAt = .now
@@ -357,7 +364,7 @@ struct WalkDetailView: View {
                         Image(systemName: ev.type.systemImage)
                             .foregroundStyle(ev.type == .pee ? .blue : (ev.type == .poop ? .brown : .purple))
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(ev.type.displayName)
+                            Text(ev.type == .social ? "社会化 · \((ev.reaction ?? .pending).displayName)" : ev.type.displayName)
                                 .font(.subheadline.weight(.medium))
                                 .foregroundStyle(palette.primaryText)
                             if let score = ev.stoolScore, let info = StoolScoreInfo.info(for: score) {
@@ -393,14 +400,13 @@ struct WalkDetailView: View {
     }
 
     private var metadataCard: some View {
-        let dogNames = dogs.filter { walk.dogIDs.contains($0.id) }.map(\.name).joined(separator: "、")
         let linkedTrip = trips.first { $0.id == walk.tripID }
         return VStack(alignment: .leading, spacing: 8) {
             Text("记录信息")
                 .font(.headline)
                 .foregroundStyle(palette.primaryText)
             LabeledContent("时间", value: ChineseFormat.dateTime(walk.startDate))
-            LabeledContent("狗狗", value: dogNames.isEmpty ? "未指定" : dogNames)
+            LabeledContent("狗狗", value: walk.participantNames(in: dogs))
             LabeledContent("遛狗人", value: walk.walkerName)
             LabeledContent("数据来源", value: walk.source.displayName)
             if let city = walk.cityName, !city.isEmpty {

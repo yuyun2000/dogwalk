@@ -77,6 +77,27 @@ class DogWalkMCPTests(unittest.TestCase):
         self.assertEqual(self.repo.list_trips(), [])
         self.assertTrue(self.repo.get_social_progress().get("disabled"))
 
+    def test_pending_reactions_do_not_complete_or_cross_profiles(self) -> None:
+        dog = "00000000-0000-0000-0000-000000000001"
+        other = "00000000-0000-0000-0000-000000000002"
+        (self.root / "dogs.json").write_text(json.dumps([{"id": dog}]), encoding="utf-8")
+        entries = [{"dogID": dog, "itemID": "bike", "reaction": "pending"} for _ in range(3)]
+        entries.extend([{"dogID": other, "itemID": "bike", "reaction": "calm"} for _ in range(3)])
+        data = {"items": [{"id": "bike", "title": "电动车"}], "exposures": entries}
+        path = self.root / "socialization.json"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        progress = self.repo.get_social_progress()
+        self.assertEqual(progress["completedCount"], 0)
+        self.assertEqual(progress["unconfirmedCount"], 3)
+        self.assertEqual(len(progress["recentExposures"]), 3)
+        for entry, reaction in zip(entries, ("curious", "calm", "afraid")):
+            entry["reaction"] = reaction
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.repo.get_social_progress()["completedCount"], 0)
+        entries[2]["reaction"] = "calm"
+        path.write_text(json.dumps(data), encoding="utf-8")
+        self.assertEqual(self.repo.get_social_progress(dog)["completedTitles"], ["电动车"])
+
     def test_calendar_day_stats_window(self) -> None:
         today = datetime.now().date()
         recent = (today - timedelta(days=2)).isoformat()

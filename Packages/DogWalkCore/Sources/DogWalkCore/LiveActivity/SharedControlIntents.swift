@@ -1,5 +1,15 @@
 import Foundation
 
+public extension WalkEventDTO {
+    /// Older phones reject a new enum value. A missing reaction already means unconfirmed.
+    var forCompanion: WalkEventDTO {
+        guard reaction == .pending else { return self }
+        var copy = self
+        copy.reaction = nil
+        return copy
+    }
+}
+
 /// Watch ↔ iPhone 镜像通道（`HKWorkoutSession.sendToRemoteWorkoutSession` 与 `WCSession`）共用状态包。
 public struct MirrorWalkLivePayload: Codable, Sendable {
     public enum Kind: String, Codable, Sendable {
@@ -27,6 +37,9 @@ public struct MirrorWalkLivePayload: Codable, Sendable {
     public var command: Command?
     public var singleEvent: WalkEventDTO?
     public var finishNote: String?
+    /// Both transports carry the same desired state and ordering stamp.
+    public var pauseRequested: Bool?
+    public var commandTime: TimeInterval?
 
     public init(
         kind: Kind,
@@ -41,7 +54,9 @@ public struct MirrorWalkLivePayload: Codable, Sendable {
         events: [WalkEventDTO]? = nil,
         command: Command? = nil,
         singleEvent: WalkEventDTO? = nil,
-        finishNote: String? = nil
+        finishNote: String? = nil,
+        pauseRequested: Bool? = nil,
+        commandTime: TimeInterval? = nil
     ) {
         self.kind = kind
         self.walkID = walkID
@@ -56,6 +71,24 @@ public struct MirrorWalkLivePayload: Codable, Sendable {
         self.command = command
         self.singleEvent = singleEvent
         self.finishNote = finishNote
+        self.pauseRequested = pauseRequested
+        self.commandTime = commandTime
+    }
+}
+
+/// A repeated or late pause command must not toggle the watch back.
+public struct WatchPauseControl: Sendable {
+    private var latestCommandTime: TimeInterval?
+    public init() {}
+
+    public mutating func shouldChange(_ message: MirrorWalkLivePayload, isPaused: Bool) -> Bool {
+        guard message.kind == .phoneCommand, message.command == .togglePause else { return false }
+        if let time = message.commandTime {
+            guard time.isFinite, latestCommandTime.map({ time > $0 }) ?? true else { return false }
+            latestCommandTime = time
+        }
+        // Older companion apps sent only a toggle.
+        return message.pauseRequested.map { $0 != isPaused } ?? true
     }
 }
 

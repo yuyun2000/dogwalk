@@ -30,6 +30,10 @@ public enum PrivacyRedactor {
         settings: AgentPrivacySettings
     ) -> WalkRecordDTO {
         var copy = walk
+        // 精确位置授权只适用于地点和路线。健康数据、训练标识及照片仅留在原记录中。
+        copy.averageHeartRate = nil
+        copy.hkWorkoutID = nil
+        copy.photoAssetIDs = nil
         copy.inlinePhotosBase64 = nil
 
         if !settings.includePottyEvents {
@@ -109,6 +113,18 @@ public enum PrivacyRedactor {
         }
     }
 
+    /// Agent 旅行日记保留文字和关联记录，移除照片及相册中的本地标识。
+    public static func redact(trip: TripDTO) -> TripDTO {
+        var copy = trip
+        copy.coverAssetID = nil
+        for index in copy.entries.indices {
+            // Open Format 要求该字段为数组，保留空数组以便现有读取器解码。
+            copy.entries[index].photoAssetIDs = []
+            copy.entries[index].inlinePhotosBase64 = nil
+        }
+        return copy
+    }
+
     /// 对聚类后的常去地点进行隐私保护，避免围绕家散步后的环形轨迹质心重新落回住宅坐标。
     public static func redact(
         places: [PlaceCluster],
@@ -178,9 +194,6 @@ public enum PrivacyRedactor {
         ]
         if let city = walk.cityName, !city.isEmpty {
             lines.append("- **城市**：\(city)")
-        }
-        if let hr = walk.averageHeartRate {
-            lines.append("- **人端平均心率**：\(ChineseFormat.heartRate(hr))")
         }
         if let note = walk.note, !note.isEmpty {
             lines.append("")
