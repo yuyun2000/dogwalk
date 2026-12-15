@@ -53,86 +53,94 @@ struct FootprintsAndTripsView: View {
         return "\(walks.count)-\(latestWalk)-\(localHealthWalks.count)-\(latestLocal)-\(trips.count)-\(latestTrip)-\(homeCoordKey)-\(settings.tripDistanceThresholdKm)"
     }
 
-    var body: some View {
-        NavigationStack {
-            VStack(spacing: 0) {
-                Picker("模式", selection: $mode) {
-                    ForEach(Mode.allCases, id: \.self) { m in
-                        Text(m.rawValue).tag(m)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
+    var embedded = false
 
-                if mode == .footprints {
-                    footprintsContent
-                } else {
-                    tripsContent
+    var body: some View {
+        if embedded {
+            page
+        } else {
+            NavigationStack { page }
+        }
+    }
+
+    private var page: some View {
+        VStack(spacing: 0) {
+            Picker("模式", selection: $mode) {
+                ForEach(Mode.allCases, id: \.self) { m in
+                    Text(m.rawValue).tag(m)
                 }
             }
-            .dogWalkCanvas(palette)
-            .navigationTitle("足迹与旅行")
-            .toolbar {
-                if mode == .trips {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            showCreateTripSheet = true
-                        } label: {
-                            Label("新建旅行", systemImage: "plus")
-                        }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 10)
+
+            if mode == .footprints {
+                footprintsContent
+            } else {
+                tripsContent
+            }
+        }
+        .dogWalkCanvas(palette)
+        .navigationTitle("足迹与旅行")
+        .toolbar {
+            if mode == .trips {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showCreateTripSheet = true
+                    } label: {
+                        Label("新建旅行", systemImage: "plus")
                     }
                 }
             }
-            .sheet(isPresented: $showCreateTripSheet) {
-                CreateTripSheet(allWalks: walks.filter { $0.source != .healthKit }, existingTrips: trips)
+        }
+        .sheet(isPresented: $showCreateTripSheet) {
+            CreateTripSheet(allWalks: walks.filter { $0.source != .healthKit }, existingTrips: trips)
+        }
+        .onChange(of: homeCoordKey) { _, _ in
+            if settings.homeCoordinate != nil {
+                applyDefaultCamera(animated: true)
             }
-            .onChange(of: homeCoordKey) { _, _ in
-                if settings.homeCoordinate != nil {
-                    applyDefaultCamera(animated: true)
+        }
+        .task(id: refreshKey) {
+            // 地图和统计可展示本机健康补录，写入同步库的旅行不能引用这些记录。
+            let tripWalks = walks.filter { $0.source != .healthKit }.map { $0.toSummaryDTO() }
+            let summaries = tripWalks + localHealthWalks.map { $0.toSummaryDTO() }
+            cachedClusters = PlaceClusterEngine.cluster(walks: summaries)
+            cachedCityCount = Set(summaries.compactMap(\.cityName).filter { !$0.isEmpty }).count
+            cachedDistanceMeters = summaries.reduce(0.0) { $0 + $1.distanceMeters }
+            cachedTripSuggestions = PlaceClusterEngine.detectTripSuggestions(
+                walks: tripWalks,
+                existingTrips: trips.map { $0.toDTO() },
+                homeCenter: settings.homeCoordinate,
+                thresholdKm: settings.tripDistanceThresholdKm
+            )
+            // 仅对最近 60 条含轨迹的记录按每条 ≤80 点降采样用于总览叠加，避免上千条轨迹卡死 MapKit
+            var lines: [CachedWalkPolyline] = []
+            for walk in walks where walk.hasRoute {
+                let sampled = GeoMath.downsample(points: walk.routePoints, maxPoints: 80)
+                if sampled.count > 1 {
+                    lines.append(CachedWalkPolyline(
+                        id: walk.id,
+                        coords: sampled.map(\.mapDisplayCoordinate)
+                    ))
                 }
+                if lines.count >= 60 { break }
             }
-            .task(id: refreshKey) {
-                // 地图和统计可展示本机健康补录，写入同步库的旅行不能引用这些记录。
-                let tripWalks = walks.filter { $0.source != .healthKit }.map { $0.toSummaryDTO() }
-                let summaries = tripWalks + localHealthWalks.map { $0.toSummaryDTO() }
-                cachedClusters = PlaceClusterEngine.cluster(walks: summaries)
-                cachedCityCount = Set(summaries.compactMap(\.cityName).filter { !$0.isEmpty }).count
-                cachedDistanceMeters = summaries.reduce(0.0) { $0 + $1.distanceMeters }
-                cachedTripSuggestions = PlaceClusterEngine.detectTripSuggestions(
-                    walks: tripWalks,
-                    existingTrips: trips.map { $0.toDTO() },
-                    homeCenter: settings.homeCoordinate,
-                    thresholdKm: settings.tripDistanceThresholdKm
-                )
-                // 仅对最近 60 条含轨迹的记录按每条 ≤80 点降采样用于总览叠加，避免上千条轨迹卡死 MapKit
-                var lines: [CachedWalkPolyline] = []
-                for walk in walks where walk.hasRoute {
-                    let sampled = GeoMath.downsample(points: walk.routePoints, maxPoints: 80)
+            if lines.count < 60 {
+                for localWalk in localHealthWalks where localWalk.hasRoute {
+                    let sampled = GeoMath.downsample(points: localWalk.routePoints, maxPoints: 80)
                     if sampled.count > 1 {
                         lines.append(CachedWalkPolyline(
-                            id: walk.id,
+                            id: localWalk.id,
                             coords: sampled.map(\.mapDisplayCoordinate)
                         ))
                     }
                     if lines.count >= 60 { break }
                 }
-                if lines.count < 60 {
-                    for localWalk in localHealthWalks where localWalk.hasRoute {
-                        let sampled = GeoMath.downsample(points: localWalk.routePoints, maxPoints: 80)
-                        if sampled.count > 1 {
-                            lines.append(CachedWalkPolyline(
-                                id: localWalk.id,
-                                coords: sampled.map(\.mapDisplayCoordinate)
-                            ))
-                        }
-                        if lines.count >= 60 { break }
-                    }
-                }
-                cachedPolylines = lines
-                if !hasAppliedInitialCamera {
-                    applyDefaultCamera(animated: false)
-                }
+            }
+            cachedPolylines = lines
+            if !hasAppliedInitialCamera {
+                applyDefaultCamera(animated: false)
             }
         }
     }

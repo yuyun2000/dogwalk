@@ -44,98 +44,106 @@ struct DogsHubView: View {
         return socialItems.filter { (positiveByItem[$0.id]?.count ?? 0) >= 3 }.count
     }
 
+    var embedded = false
+
     var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(spacing: 16) {
-                    if let dog = activeDog {
-                        dogProfileCard(dog)
-                        guidanceCard(dog)
-                        weightCard(dog)
-                        socializationOverviewCard(dog)
-                        vetReportCard(dog)
-                    } else {
-                        VStack(spacing: 14) {
-                            ZStack {
-                                Circle()
-                                    .fill(palette.accent.opacity(0.14))
-                                    .frame(width: 68, height: 68)
-                                Image(systemName: "pawprint.fill")
-                                    .font(.largeTitle)
-                                    .foregroundStyle(palette.accent)
-                            }
-                            Text("还没有狗狗档案")
-                                .font(.headline)
-                                .foregroundStyle(palette.primaryText)
-                            Text("添加你的第一只狗狗后，可记录体重曲线、40 项社会化清单、幼犬运动保护与就诊摘要。")
-                                .font(.caption)
-                                .foregroundStyle(palette.secondaryText)
-                                .multilineTextAlignment(.center)
-                            Button {
-                                showAddDogSheet = true
-                            } label: {
-                                Label("添加第一只狗狗", systemImage: "plus.circle.fill")
-                                    .font(.subheadline.weight(.semibold))
-                                    .padding(.horizontal, 20)
-                                    .padding(.vertical, 11)
-                                    .background(palette.accent, in: Capsule())
-                                    .foregroundStyle(palette.onAccent)
-                            }
-                            .buttonStyle(.plain)
+        if embedded {
+            page
+        } else {
+            NavigationStack { page }
+        }
+    }
+
+    private var page: some View {
+        ScrollView {
+            VStack(spacing: 16) {
+                if let dog = activeDog {
+                    dogProfileCard(dog)
+                    guidanceCard(dog)
+                    weightCard(dog)
+                    socializationOverviewCard(dog)
+                    vetReportCard(dog)
+                } else {
+                    VStack(spacing: 14) {
+                        ZStack {
+                            Circle()
+                                .fill(palette.accent.opacity(0.14))
+                                .frame(width: 68, height: 68)
+                            Image(systemName: "pawprint.fill")
+                                .font(.largeTitle)
+                                .foregroundStyle(palette.accent)
                         }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
-                        .padding(.horizontal, 16)
-                        .warmCard(palette)
+                        Text("还没有狗狗档案")
+                            .font(.headline)
+                            .foregroundStyle(palette.primaryText)
+                        Text("添加你的第一只狗狗后，可记录体重曲线、40 项社会化清单、幼犬运动保护与就诊摘要。")
+                            .font(.caption)
+                            .foregroundStyle(palette.secondaryText)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            showAddDogSheet = true
+                        } label: {
+                            Label("添加第一只狗狗", systemImage: "plus.circle.fill")
+                                .font(.subheadline.weight(.semibold))
+                                .padding(.horizontal, 20)
+                                .padding(.vertical, 11)
+                                .background(palette.accent, in: Capsule())
+                                .foregroundStyle(palette.onAccent)
+                        }
+                        .buttonStyle(.plain)
                     }
-                }
-                .padding(16)
-            }
-            .dogWalkCanvas(palette)
-            .navigationTitle("狗狗")
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button {
-                        showAddDogSheet = true
-                    } label: {
-                        Label("添加狗狗", systemImage: "plus")
-                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 28)
+                    .padding(.horizontal, 16)
+                    .warmCard(palette)
                 }
             }
-            .sheet(isPresented: $showAddDogSheet) {
-                DogEditorSheet(dog: nil)
-            }
-            .sheet(item: $editingDog) { dog in
-                DogEditorSheet(dog: dog)
-            }
-            .sheet(isPresented: $showAddWeightSheet) {
-                if let dog = activeDog {
-                    AddWeightSheet(dog: dog)
+            .padding(16)
+        }
+        .dogWalkCanvas(palette)
+        .navigationTitle("狗狗")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    showAddDogSheet = true
+                } label: {
+                    Label("添加狗狗", systemImage: "plus")
                 }
             }
-            .sheet(isPresented: $showVetSummarySheet) {
-                if let dog = activeDog {
-                    VetSummarySheet(dog: dog)
+        }
+        .sheet(isPresented: $showAddDogSheet) {
+            DogEditorSheet(dog: nil)
+        }
+        .sheet(item: $editingDog) { dog in
+            DogEditorSheet(dog: dog)
+        }
+        .sheet(isPresented: $showAddWeightSheet) {
+            if let dog = activeDog {
+                AddWeightSheet(dog: dog)
+            }
+        }
+        .sheet(isPresented: $showVetSummarySheet) {
+            if let dog = activeDog {
+                VetSummarySheet(dog: dog)
+            }
+        }
+        .confirmationDialog(
+            "删除这条体重记录？",
+            isPresented: Binding(
+                get: { weightToDelete != nil },
+                set: { if !$0 { weightToDelete = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) {
+                if let entry = weightToDelete {
+                    context.delete(entry)
+                    _ = PersistenceHelper.save(context)
+                    session.afterDataChanged(context: context)
+                    weightToDelete = nil
                 }
             }
-            .confirmationDialog(
-                "删除这条体重记录？",
-                isPresented: Binding(
-                    get: { weightToDelete != nil },
-                    set: { if !$0 { weightToDelete = nil } }
-                ),
-                titleVisibility: .visible
-            ) {
-                Button("删除", role: .destructive) {
-                    if let entry = weightToDelete {
-                        context.delete(entry)
-                        _ = PersistenceHelper.save(context)
-                        session.afterDataChanged(context: context)
-                        weightToDelete = nil
-                    }
-                }
-                Button("取消", role: .cancel) { weightToDelete = nil }
-            }
+            Button("取消", role: .cancel) { weightToDelete = nil }
         }
     }
 

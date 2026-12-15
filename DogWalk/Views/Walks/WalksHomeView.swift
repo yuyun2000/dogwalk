@@ -26,6 +26,12 @@ struct WalksHomeView: View {
     @Query(sort: \SocialItemEntity.sortOrder) private var socialItems: [SocialItemEntity]
     @Query(sort: \SocialExposureEntity.date, order: .reverse) private var allExposures: [SocialExposureEntity]
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var pageWidth: CGFloat = 0
+    @State private var secondaryPage: HomeNavigation.Page?
+    #if DEBUG
+    @State private var showDemoShare = false
+    #endif
     @State private var firstDogName = ""
     @State private var showPoopPickerSheet = false
     @State private var showManualWalkSheet = false
@@ -115,27 +121,23 @@ struct WalksHomeView: View {
                 visible.insert(weather, at: quickIndex)
             }
         }
-        var rows: [HomeLayoutRow] = []
-        var idx = 0
-        while idx < visible.count {
-            let current = visible[idx]
-            if current.columnSpan == 1, idx + 1 < visible.count, visible[idx + 1].columnSpan == 1 {
-                let next = visible[idx + 1]
-                rows.append(HomeLayoutRow(id: "\(current.id)+\(next.id)", modules: [current, next]))
-                idx += 2
-            } else {
-                rows.append(HomeLayoutRow(id: current.id, modules: [current]))
-                idx += 1
+        let allowPair = pageWidth >= 350 && typeSize < .xxLarge
+        return PhoneHomeModuleConfig.packedRows(visible, allowsTwoColumns: allowPair).map { row in
+            // An unpaired half-width request gets all of the available space.
+            let modules = row.map { item in
+                var item = item
+                if row.count == 1 { item.columnSpan = 2 }
+                return item
             }
+            return HomeLayoutRow(id: modules.map(\.id).joined(separator: "+"), modules: modules)
         }
-        return rows
     }
 
     private func isModuleCurrentlyVisible(_ mod: PhoneHomeModuleConfig) -> Bool {
         guard mod.enabled else { return false }
         switch mod.kind {
         case .greetingHeader:
-            return !simpleHome
+            return !simpleHome && !(mod.isElementHidden("headline") && mod.isElementHidden("subtitle"))
         case .weeklyOverviewMini:
             return !simpleHome || cachedWeeklyReport.totalWalks > 0
         case .recentWalks:
@@ -154,11 +156,13 @@ struct WalksHomeView: View {
         }
     }
 
-    private var effectiveToolbarActions: [AgentAppActionKind] {
-        if let custom = settings.uiLayout.phoneChrome?.toolbarActions, !custom.isEmpty {
-            return custom
+    private var navigation: HomeNavigation { HomeNavigation(layout: settings.uiLayout) }
+
+    private func openPage(_ tab: AppTabKind) {
+        switch navigation.destination(for: tab) {
+        case .tab(let item): onSwitchTab(item)
+        case .push(let page): secondaryPage = page
         }
-        return [.openStats, .openThemeSettings, .openManualWalk]
     }
 
     private var reportRefreshKey: String {
@@ -185,9 +189,9 @@ struct WalksHomeView: View {
                         if row.modules.count == 2 {
                             HStack(alignment: .top, spacing: 10) {
                                 renderModule(row.modules[0])
-                                    .frame(maxWidth: .infinity, alignment: .top)
+                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .top)
                                 renderModule(row.modules[1])
-                                    .frame(maxWidth: .infinity, alignment: .top)
+                                    .frame(minWidth: 0, maxWidth: .infinity, alignment: .top)
                             }
                         } else if let only = row.modules.first {
                             renderModule(only)
@@ -197,7 +201,14 @@ struct WalksHomeView: View {
                 .padding(.horizontal, 16)
                 .padding(.vertical, 10)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             .dogWalkCanvas(palette)
+            .navigationDestination(item: $secondaryPage) { page in
+                switch page {
+                case .footprints: FootprintsAndTripsView(embedded: true)
+                case .dogs: DogsHubView(embedded: true)
+                }
+            }
             .navigationTitle(settings.uiLayout.phoneChrome?.homeTitle ?? "带狗去")
             .navigationDestination(isPresented: $navigateToStats) {
                 WalkStatsView()
@@ -206,10 +217,18 @@ struct WalksHomeView: View {
                 ThemeAndLayoutSettingsView()
             }
             #if DEBUG
+            .sheet(isPresented: $showDemoShare) {
+                if let walk = walks.first(where: { $0.routePoints.count > 1 }) {
+                    WalkShareCardSheet(walk: walk, events: eventsByWalkID[walk.id] ?? [], dogs: dogs)
+                }
+            }
             .task {
                 if DogWalkModelContainer.isStoreDemoMode, let target = StoreDemoFixtureLoader.requestedScreen {
                     try? await Task.sleep(for: .milliseconds(500))
                     switch target {
+                    case "shareCard": showDemoShare = true
+                    case "openDogs": performAgentAction(.openDogs)
+                    case "openFootprints": performAgentAction(.openFootprints)
                     case "stats":
                         navigateToStats = true
                     case "themeDesigner", "themeImport":
@@ -310,29 +329,20 @@ struct WalksHomeView: View {
                 .accessibilityLabel("切换当前狗狗，当前为\(activeDog?.name ?? "未选择")")
             }
         }
-        ToolbarItemGroup(placement: .topBarTrailing) {
-            if settings.uiLayout.supportsSimpleHome {
-                Menu {
-                    ForEach(effectiveToolbarActions) { act in
-                        Button(act.defaultTitle, systemImage: act.defaultSymbol) { performAgentAction(act) }
-                    }
+        ToolbarItem(placement: .topBarTrailing) {
+            Menu {
+                ForEach(navigation.moreActions) { act in
+                    Button(act.defaultTitle, systemImage: act.defaultSymbol) { performAgentAction(act) }
+                }
+                if settings.uiLayout.supportsSimpleHome {
                     Divider()
                     Toggle("完整首页", isOn: Binding(
                         get: { settings.showFullHome },
                         set: { settings.showFullHome = $0 }
                     ))
-                } label: {
-                    Label("更多", systemImage: "ellipsis.circle")
                 }
-            } else {
-                ForEach(effectiveToolbarActions) { act in
-                    Button {
-                        performAgentAction(act)
-                    } label: {
-                        Image(systemName: act.defaultSymbol)
-                    }
-                    .accessibilityLabel(act.defaultTitle)
-                }
+            } label: {
+                Label("更多", systemImage: "ellipsis.circle")
             }
         }
     }
@@ -368,11 +378,11 @@ struct WalksHomeView: View {
         case .openManualWalk:
             showManualWalkSheet = true
         case .openFootprints:
-            onSwitchTab(.footprints)
+            openPage(.footprints)
         case .openDogs:
-            onSwitchTab(.dogs)
+            openPage(.dogs)
         case .openSettings:
-            onSwitchTab(.settings)
+            openPage(.settings)
         }
     }
 
@@ -387,7 +397,7 @@ struct WalksHomeView: View {
             weatherPawTipCard(config)
         case .agentBriefing:
             if let briefing = settings.uiLayout.agentBriefing {
-                agentBriefingCard(briefing)
+                agentBriefingCard(briefing, config: config)
             }
         case .todayProgressHero:
             todaySummaryCard(config)
@@ -405,7 +415,7 @@ struct WalksHomeView: View {
             recentWalksSection(config)
         case .customCard:
             if let cid = config.customCardID, let card = customCardsByID[cid] {
-                agentCustomCardView(card, isHalfWidth: config.columnSpan == 1)
+                agentCustomCardView(card, config: config)
             }
         }
     }
@@ -437,22 +447,15 @@ struct WalksHomeView: View {
                 }
             }
             Spacer()
-            if !config.isElementHidden("themeBadge") {
-                Button {
-                    navigateToTheme = true
-                } label: {
-                    Text(palette.themeDisplayName)
-                        .font(.caption2.weight(.medium))
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 4)
-                        .background(palette.innerChip, in: Capsule())
-                        .foregroundStyle(palette.secondaryText)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("当前主题：\(palette.themeDisplayName)，点此切换或编排界面")
-            }
         }
         .padding(.horizontal, 4)
+        .padding(.vertical, config.shape == nil ? 0 : 10)
+        .padding(.horizontal, config.shape == nil ? 0 : 14)
+        .background {
+            if let shape = config.shape {
+                PhoneModuleOutline(shape: shape, fallbackRadius: palette.cardRadius).fill(palette.card)
+            }
+        }
     }
 
     // MARK: - 2. Apple 天气与地面防烫爪 / 防冻爪微提示（精简单行署名）
@@ -519,7 +522,7 @@ struct WalksHomeView: View {
                         }
                     }
                 }
-                .warmCard(palette, padding: 13)
+                .warmCard(palette, padding: 13, shape: config.shape)
             } else if settings.homeCoordinate == nil && !hasWeatherCoord {
                 HStack(spacing: 10) {
                     Image(systemName: "sun.max")
@@ -529,7 +532,7 @@ struct WalksHomeView: View {
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
                 }
-                .warmCard(palette, padding: 12)
+                .warmCard(palette, padding: 12, shape: config.shape)
             } else if let err = weather.lastError {
                 HStack(spacing: 10) {
                     Image(systemName: "cloud.slash")
@@ -539,7 +542,7 @@ struct WalksHomeView: View {
                         .foregroundStyle(palette.secondaryText)
                     Spacer()
                 }
-                .warmCard(palette, padding: 12)
+                .warmCard(palette, padding: 12, shape: config.shape)
             }
         }
     }
@@ -557,7 +560,7 @@ struct WalksHomeView: View {
 
     // MARK: - 3. Agent 每日贴士卡
 
-    private func agentBriefingCard(_ briefing: AgentBriefingCardData) -> some View {
+    private func agentBriefingCard(_ briefing: AgentBriefingCardData, config: PhoneHomeModuleConfig) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 Image(systemName: "sparkles")
@@ -596,9 +599,9 @@ struct WalksHomeView: View {
                 .font(.caption2)
                 .foregroundStyle(palette.secondaryText.opacity(0.75))
         }
-        .warmCard(palette, padding: 14)
+        .warmCard(palette, padding: 14, shape: config.shape)
         .overlay(
-            RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
+            PhoneModuleOutline(shape: config.shape, fallbackRadius: palette.cardRadius)
                 .stroke(palette.secondaryAccent.opacity(0.35), lineWidth: 1.2)
         )
     }
@@ -608,13 +611,18 @@ struct WalksHomeView: View {
     @ViewBuilder
     private func todaySummaryCard(_ config: PhoneHomeModuleConfig) -> some View {
         if let dog = activeDog {
-            dogProgressHeroCard(dog, config: config)
+            if config.styleVariant == "hero" || config.styleVariant == "minimal" ||
+                config.columnSpan == 1 || typeSize >= .xxLarge {
+                verticalProgress(dog, config: config)
+            } else {
+                dogProgressHeroCard(dog, config: config)
+            }
         } else {
-            firstDogOnboardingCard
+            firstDogOnboardingCard(config)
         }
     }
 
-    private var firstDogOnboardingCard: some View {
+    private func firstDogOnboardingCard(_ config: PhoneHomeModuleConfig) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             Label("今天和谁出门？", systemImage: "pawprint.fill")
                 .font(.headline)
@@ -638,7 +646,60 @@ struct WalksHomeView: View {
             }
             .buttonStyle(.plain)
         }
-        .warmCard(palette)
+        .warmCard(palette, shape: config.shape)
+    }
+
+    private func verticalProgress(_ dog: DogEntity, config: PhoneHomeModuleConfig) -> some View {
+        let hero = config.styleVariant == "hero"
+        let minimal = config.styleVariant == "minimal"
+        let goal = max(1, guidance?.dailyGoalMinutes ?? 60)
+        let minutes = todayActiveMinutes
+        let tight = config.columnSpan == 1 || typeSize >= .xxLarge
+        return VStack(alignment: .leading, spacing: hero ? 14 : 9) {
+            HStack(spacing: 7) {
+                if !minimal && !config.isElementHidden("avatar") {
+                    DogAvatarCircle(dog: dog, size: hero ? 36 : 25)
+                }
+                Text(config.customTitle ?? dog.name).font(.headline)
+                Spacer(minLength: 0)
+                if !config.isElementHidden("walkCount") {
+                    Text("\(todayWalkCount) 次").font(.caption.monospacedDigit())
+                        .foregroundStyle(palette.secondaryText)
+                }
+            }
+            .foregroundStyle(palette.primaryText)
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                Text("\(minutes)")
+                    .font(hero ? .largeTitle.bold() : .title2.bold())
+                    .foregroundStyle(palette.accent)
+                Text("/ \(goal) 分钟").font(.subheadline).foregroundStyle(palette.secondaryText)
+            }
+            .monospacedDigit()
+            if !config.isElementHidden("ringGauge") {
+                ProgressView(value: min(1, Double(minutes) / Double(goal)))
+                    .progressViewStyle(.linear)
+                    .tint(palette.accent)
+                    .accessibilityLabel("今日遛狗进度")
+            }
+            if guidance?.isPuppyProtectionMode == true {
+                Text("幼犬保护 · 单次上限 \(guidance?.singleWalkCapMinutes ?? 10) 分钟")
+                    .font(.caption).foregroundStyle(palette.secondaryText)
+            }
+            if !minimal && !tight {
+                HStack {
+                    if !config.isElementHidden("ageBadge"), let age = guidance?.age {
+                        Text(age.displayText).font(.caption).foregroundStyle(palette.secondaryText)
+                    }
+                    Spacer()
+                    if !config.isElementHidden("watchBadge") { watchStatusBadge }
+                }
+                if !config.isElementHidden("pottyPills") && (lastPoop != nil || lastPee != nil) {
+                    pottyPills
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .warmCard(palette, padding: minimal ? 12 : nil, shape: config.shape)
     }
 
     private func dogProgressHeroCard(_ dog: DogEntity, config: PhoneHomeModuleConfig) -> some View {
@@ -703,27 +764,31 @@ struct WalksHomeView: View {
             if !config.isElementHidden("pottyPills") && (!simpleHome || lastPoop != nil || lastPee != nil) {
                 Divider().overlay(palette.cardBorder)
 
-                TimelineView(.periodic(from: .now, by: 60)) { timeline in
-                    HStack(spacing: 10) {
-                        pottyStatusPill(
-                            title: "上次便便",
-                            value: lastPoop.map { ChineseFormat.elapsedSince($0.timestamp, reference: timeline.date) } ?? "暂无记录",
-                            subtitle: lastPoop?.stoolScore.flatMap { StoolScoreInfo.info(for: $0)?.label },
-                            icon: "leaf.fill",
-                            tint: .brown
-                        )
-                        pottyStatusPill(
-                            title: "上次尿尿",
-                            value: lastPee.map { ChineseFormat.elapsedSince($0.timestamp, reference: timeline.date) } ?? "暂无记录",
-                            subtitle: lastPee.map { ChineseFormat.timeOnly($0.timestamp) },
-                            icon: "drop.fill",
-                            tint: .blue
-                        )
-                    }
-                }
+                pottyPills
             }
         }
-        .warmCard(palette)
+        .warmCard(palette, shape: config.shape)
+    }
+
+    private var pottyPills: some View {
+        TimelineView(.periodic(from: .now, by: 60)) { timeline in
+            HStack(spacing: 10) {
+                pottyStatusPill(
+                    title: "上次便便",
+                    value: lastPoop.map { ChineseFormat.elapsedSince($0.timestamp, reference: timeline.date) } ?? "暂无记录",
+                    subtitle: lastPoop?.stoolScore.flatMap { StoolScoreInfo.info(for: $0)?.label },
+                    icon: "leaf.fill",
+                    tint: .brown
+                )
+                pottyStatusPill(
+                    title: "上次尿尿",
+                    value: lastPee.map { ChineseFormat.elapsedSince($0.timestamp, reference: timeline.date) } ?? "暂无记录",
+                    subtitle: lastPee.map { ChineseFormat.timeOnly($0.timestamp) },
+                    icon: "drop.fill",
+                    tint: .blue
+                )
+            }
+        }
     }
 
     private var watchStatusBadge: some View {
@@ -770,155 +835,25 @@ struct WalksHomeView: View {
 
     // MARK: - 5. 主按钮与随手记（支持 Agent 自定义按钮编排）
 
-    @ViewBuilder
     private func primaryActionSection(_ config: PhoneHomeModuleConfig) -> some View {
-        if let customButtons = settings.uiLayout.phoneChrome?.quickActionButtons, !customButtons.isEmpty {
-            let prominentButtons = customButtons.filter(\.prominent)
-            let secondaryButtons = customButtons.filter { !$0.prominent }
-
-            VStack(spacing: 10) {
-                ForEach(prominentButtons) { btn in
-                    let tint = btn.tintHex.flatMap { Color(hex: $0) } ?? palette.accent
-                    let fg = btn.tintHex.flatMap { DogWalkThemePalette.contrastingForeground(forHex: $0) } ?? palette.onAccent
-                    Button {
-                        performAgentAction(btn.action)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: btn.icon ?? btn.action.defaultSymbol)
-                                .font(.headline)
-                            Text(btn.title ?? dynamicTitle(for: btn.action))
-                                .font(.headline)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 15)
-                        .background(tint, in: RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
-                        .foregroundStyle(fg)
-                        .shadow(color: tint.opacity(0.26), radius: 9, y: 4)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                if !secondaryButtons.isEmpty {
-                    LazyVGrid(
-                        columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: min(secondaryButtons.count, 2)),
-                        spacing: 10
-                    ) {
-                        ForEach(secondaryButtons) { btn in
-                            let tint = btn.tintHex.flatMap { Color(hex: $0) } ?? defaultTint(for: btn.action)
-                            Button {
-                                performAgentAction(btn.action)
-                            } label: {
-                                Label(btn.title ?? btn.action.defaultTitle, systemImage: btn.icon ?? btn.action.defaultSymbol)
-                                    .font(.subheadline.weight(.medium))
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.vertical, 12)
-                                    .background(palette.card, in: RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous))
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous)
-                                            .stroke(palette.cardBorder, lineWidth: 1)
-                                    )
-                                    .foregroundStyle(tint)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                }
-            }
-        } else {
-            VStack(spacing: 10) {
-                if !config.isElementHidden("startWalk") {
-                    Button {
-                        performAgentAction(.startWalk)
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: session.isRecording ? "record.circle" : "figure.walk")
-                                .font(.headline)
-                            Text(dynamicTitle(for: .startWalk))
-                                .font(.headline)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 16)
-                        .background(
-                            LinearGradient(
-                                colors: [palette.accent, palette.accent.opacity(0.86)],
-                                startPoint: .topLeading,
-                                endPoint: .bottomTrailing
-                            ),
-                            in: RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
-                        )
-                        .foregroundStyle(palette.onAccent)
-                        .shadow(color: palette.accent.opacity(0.28), radius: 10, y: 5)
-                    }
-                    .buttonStyle(.plain)
-                }
-
-                HStack(spacing: 10) {
-                    if !config.isElementHidden("pee") {
-                        Button {
-                            performAgentAction(.logPee)
-                        } label: {
-                            Label("随手记尿尿", systemImage: "drop.fill")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(palette.card, in: RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous)
-                                        .stroke(palette.cardBorder, lineWidth: 1)
-                                )
-                                .foregroundStyle(.blue)
-                        }
-                        .buttonStyle(.plain)
-                    }
-
-                    if !config.isElementHidden("poop") {
-                        Button {
-                            performAgentAction(.logPoop)
-                        } label: {
-                            Label("随手记便便", systemImage: "leaf.fill")
-                                .font(.subheadline.weight(.medium))
-                                .frame(maxWidth: .infinity)
-                                .padding(.vertical, 12)
-                                .background(palette.card, in: RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous))
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: max(12, palette.cardRadius - 6), style: .continuous)
-                                        .stroke(palette.cardBorder, lineWidth: 1)
-                                )
-                                .foregroundStyle(.brown)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-            }
-        }
+        HomeActions(
+            config: config,
+            buttons: settings.uiLayout.phoneChrome?.quickActionButtons,
+            palette: palette,
+            dogName: activeDog?.name,
+            recording: session.isRecording,
+            perform: performAgentAction
+        )
     }
 
-    private func dynamicTitle(for action: AgentAppActionKind) -> String {
-        if action == .startWalk {
-            if session.isRecording { return "回到正在进行的遛狗" }
-            if let dog = activeDog { return "带 \(dog.name) 出门遛狗" }
-            return "开始遛狗"
-        }
-        return action.defaultTitle
-    }
-
-    private func defaultTint(for action: AgentAppActionKind) -> Color {
-        switch action {
-        case .logPee: .blue
-        case .logPoop: .brown
-        case .logWater: .cyan
-        default: palette.accent
-        }
-    }
-
-    // MARK: - 6. 今日在家/阳台独立记录
+    // MARK: - 6. 居家记录
 
     private func standalonePottyCard(_ config: PhoneHomeModuleConfig) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(config.customTitle ?? "今日在家 / 阳台记录（\(todayStandaloneEvents.count)）")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(palette.secondaryText)
-            ForEach(todayStandaloneEvents) { ev in
+            ForEach(todayStandaloneEvents.prefix(config.maxItems ?? .max)) { ev in
                 HStack(spacing: 10) {
                     Image(systemName: ev.type.systemImage)
                         .foregroundStyle(ev.type == .pee ? .blue : .brown)
@@ -926,14 +861,14 @@ struct WalksHomeView: View {
                     Text(ev.type.displayName)
                         .font(.subheadline.weight(.medium))
                         .foregroundStyle(palette.primaryText)
-                    if let score = ev.stoolScore, let info = StoolScoreInfo.info(for: score) {
+                    if config.columnSpan != 1, let score = ev.stoolScore, let info = StoolScoreInfo.info(for: score) {
                         Text(info.label)
                             .font(.caption)
                             .padding(.horizontal, 7)
                             .padding(.vertical, 2)
                             .background(Color.brown.opacity(0.12), in: Capsule())
                     }
-                    if let note = ev.note, !note.isEmpty {
+                    if config.columnSpan != 1, let note = ev.note, !note.isEmpty {
                         Text(note)
                             .font(.caption)
                             .foregroundStyle(palette.secondaryText)
@@ -958,7 +893,7 @@ struct WalksHomeView: View {
                 .padding(.vertical, 2)
             }
         }
-        .warmCard(palette, padding: 14)
+        .warmCard(palette, padding: 14, shape: config.shape)
     }
 
     // MARK: - 7. 本周迷你趋势卡
@@ -975,7 +910,7 @@ struct WalksHomeView: View {
                     HStack(spacing: 6) {
                         Image(systemName: "chart.bar.fill")
                             .foregroundStyle(palette.accent)
-                        Text(config.customTitle ?? "近 7 天出门 \(days) 天")
+                        Text(config.customTitle ?? (config.columnSpan == 1 ? "近 7 天" : "近 7 天出门 \(days) 天"))
                             .foregroundStyle(palette.primaryText)
                     }
                     .font(.subheadline.weight(.semibold))
@@ -1011,9 +946,10 @@ struct WalksHomeView: View {
                     }
                 }
                 .chartYAxis(.hidden)
-                .frame(height: 68)
+                .chartXAxis(config.columnSpan == 1 ? .hidden : .visible)
+                .frame(height: config.columnSpan == 1 ? 48 : 68)
             }
-            .warmCard(palette, padding: 14)
+            .warmCard(palette, padding: 14, shape: config.shape)
         }
         .buttonStyle(.plain)
     }
@@ -1027,7 +963,7 @@ struct WalksHomeView: View {
         let doneSocial = socialItems.filter { (positiveByItem[$0.id]?.count ?? 0) >= 3 }.count
 
         return Button {
-            onSwitchTab(.dogs)
+            openPage(.dogs)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
@@ -1049,16 +985,18 @@ struct WalksHomeView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .warmCard(palette, padding: 13)
+            .warmCard(palette, padding: 13, shape: config.shape)
         }
         .buttonStyle(.plain)
     }
 
     private func footprintsMiniCard(_ config: PhoneHomeModuleConfig) -> some View {
-        let cities = Set(walks.compactMap { $0.cityName?.isEmpty == false ? $0.cityName : nil }).count
+        let cityNames = walks.compactMap(\.cityName) + localHealthWalks.compactMap(\.cityName)
+        let cities = Set(cityNames.filter { !$0.isEmpty }).count
         let totalMeters = walks.reduce(0.0) { $0 + $1.distanceMeters }
+            + localHealthWalks.reduce(0.0) { $0 + $1.distanceMeters }
         return Button {
-            onSwitchTab(.footprints)
+            openPage(.footprints)
         } label: {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 6) {
@@ -1081,14 +1019,15 @@ struct WalksHomeView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .warmCard(palette, padding: 13)
+            .warmCard(palette, padding: 13, shape: config.shape)
         }
         .buttonStyle(.plain)
     }
 
     // MARK: - 9. Agent 原创自定义卡片渲染器（5 种纯数据模板）
 
-    private func agentCustomCardView(_ card: AgentCustomCardSpec, isHalfWidth: Bool) -> some View {
+    private func agentCustomCardView(_ card: AgentCustomCardSpec, config: PhoneHomeModuleConfig) -> some View {
+        let isHalfWidth = config.columnSpan == 1
         let cardAccent = card.accentHex.flatMap { Color(hex: $0) } ?? palette.accent
         let customBg = card.backgroundHex.flatMap { Color(hex: $0) }
 
@@ -1230,7 +1169,7 @@ struct WalksHomeView: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .warmCard(palette, padding: 14, customBackground: customBg)
+        .warmCard(palette, padding: 14, customBackground: customBg, shape: config.shape)
     }
 
     // MARK: - 10. 遛狗时间线
@@ -1290,7 +1229,7 @@ struct WalksHomeView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 30)
                 .padding(.horizontal, 18)
-                .warmCard(palette, padding: 8)
+                .warmCard(palette, padding: 8, shape: config.shape)
             } else {
                 LazyVStack(spacing: 10) {
                     ForEach(displayedItems) { item in
@@ -1304,7 +1243,9 @@ struct WalksHomeView: View {
                                     events: groupedEvents[walk.id] ?? [],
                                     dogs: dogs,
                                     palette: palette,
-                                    hiddenElements: Set(config.hiddenElements ?? [])
+                                    hiddenElements: Set(config.hiddenElements ?? []),
+                                    cardShape: config.shape,
+                                    narrow: config.columnSpan == 1
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1315,7 +1256,10 @@ struct WalksHomeView: View {
                                 LocalHealthWalkTimelineRow(
                                     walk: localWalk,
                                     dogs: dogs,
-                                    palette: palette
+                                    palette: palette,
+                                    cardShape: config.shape,
+                                    narrow: config.columnSpan == 1,
+                                    hideWalker: config.isElementHidden("walkerName")
                                 )
                             }
                             .buttonStyle(.plain)
@@ -1363,6 +1307,8 @@ struct WalkTimelineRow: View {
     let dogs: [DogEntity]
     let palette: DogWalkThemePalette
     var hiddenElements: Set<String> = []
+    var cardShape: PhoneHomeModuleShape?
+    var narrow = false
 
     private var dogNames: String {
         walk.participantNames(in: dogs)
@@ -1370,7 +1316,7 @@ struct WalkTimelineRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
+            (narrow ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .top))) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(walk.placeName?.isEmpty == false ? walk.placeName! : (walk.cityName ?? "户外遛狗"))
                         .font(.subheadline.weight(.semibold))
@@ -1403,7 +1349,7 @@ struct WalkTimelineRow: View {
                 }
             }
 
-            HStack(spacing: 16) {
+            (narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5)) : AnyLayout(HStackLayout(spacing: 16))) {
                 Label(ChineseFormat.duration(TimeInterval(walk.activeSeconds)), systemImage: "clock")
                 Label(ChineseFormat.distance(walk.distanceMeters), systemImage: "figure.walk")
                 if !hiddenElements.contains("pottyCounts") {
@@ -1426,7 +1372,7 @@ struct WalkTimelineRow: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(palette.secondaryText)
         }
-        .warmCard(palette, padding: 14)
+        .warmCard(palette, padding: 14, shape: cardShape)
     }
 }
 
@@ -1434,15 +1380,18 @@ struct LocalHealthWalkTimelineRow: View {
     let walk: LocalHealthWalkEntity
     let dogs: [DogEntity]
     let palette: DogWalkThemePalette
+    var cardShape: PhoneHomeModuleShape?
+    var narrow = false
+    var hideWalker = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top) {
+            (narrow ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .top))) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(walk.placeName?.isEmpty == false ? walk.placeName! : (walk.cityName ?? "Apple 健康补录"))
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.primaryText)
-                    Text([ChineseFormat.dateTime(walk.startDate), walk.participantNames(in: dogs), walk.walkerName].joined(separator: " · "))
+                    Text([ChineseFormat.dateTime(walk.startDate), walk.participantNames(in: dogs), hideWalker ? nil : walk.walkerName].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption)
                         .foregroundStyle(palette.secondaryText)
                 }
@@ -1455,7 +1404,7 @@ struct LocalHealthWalkTimelineRow: View {
                     .foregroundStyle(palette.secondaryText)
             }
 
-            HStack(spacing: 16) {
+            (narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5)) : AnyLayout(HStackLayout(spacing: 16))) {
                 Label(ChineseFormat.duration(TimeInterval(walk.activeSeconds)), systemImage: "clock")
                 Label(ChineseFormat.distance(walk.distanceMeters), systemImage: "figure.walk")
                 Spacer()
@@ -1466,7 +1415,7 @@ struct LocalHealthWalkTimelineRow: View {
             .font(.caption.monospacedDigit())
             .foregroundStyle(palette.secondaryText)
         }
-        .warmCard(palette, padding: 14)
+        .warmCard(palette, padding: 14, shape: cardShape)
     }
 }
 

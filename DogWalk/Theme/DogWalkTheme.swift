@@ -283,14 +283,46 @@ extension Color {
     }
 }
 
+/// Shared by the live dashboard and the import preview. A capsule is
+/// bounded on tall cards so its corners never overrun the text inset.
+struct PhoneModuleOutline: Shape {
+    let shape: PhoneHomeModuleShape?
+    let fallbackRadius: CGFloat
+
+    func path(in rect: CGRect) -> Path {
+        let half = min(rect.width, rect.height) / 2
+        switch shape {
+        case .square:
+            return Path(rect)
+        case .chamfered:
+            let cut = min(17, half * 0.55)
+            var p = Path()
+            p.move(to: CGPoint(x: rect.minX + cut, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.minY))
+            p.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY - cut))
+            p.addLine(to: CGPoint(x: rect.maxX - cut, y: rect.maxY))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.maxY))
+            p.addLine(to: CGPoint(x: rect.minX, y: rect.minY + cut))
+            p.closeSubpath()
+            return p
+        case .capsule:
+            return RoundedRectangle(cornerRadius: min(half, 36), style: .circular).path(in: rect)
+        case .rounded, nil:
+            let radius = shape == .rounded ? min(half * 0.48, 18) : fallbackRadius
+            return RoundedRectangle(cornerRadius: radius, style: .continuous).path(in: rect)
+        }
+    }
+}
+
 struct WarmCardModifier: ViewModifier {
     let palette: DogWalkThemePalette
     var padding: CGFloat? = nil
     var customBackground: Color? = nil
+    var outline: PhoneHomeModuleShape? = nil
 
     func body(content: Content) -> some View {
-        let shape = RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous)
-        let effectivePadding = padding ?? palette.defaultCardPadding
+        let shape = PhoneModuleOutline(shape: outline, fallbackRadius: palette.cardRadius)
+        let effectivePadding = max(outline == .capsule ? 14 : 0, padding ?? palette.defaultCardPadding)
         let shadowAlpha = max(0, min(1.5, palette.shadowIntensity))
 
         content
@@ -363,8 +395,8 @@ struct DogWalkCanvasBackgroundModifier: ViewModifier {
 }
 
 extension View {
-    func warmCard(_ palette: DogWalkThemePalette, padding: CGFloat? = nil, customBackground: Color? = nil) -> some View {
-        modifier(WarmCardModifier(palette: palette, padding: padding, customBackground: customBackground))
+    func warmCard(_ palette: DogWalkThemePalette, padding: CGFloat? = nil, customBackground: Color? = nil, shape: PhoneHomeModuleShape? = nil) -> some View {
+        modifier(WarmCardModifier(palette: palette, padding: padding, customBackground: customBackground, outline: shape))
     }
 
     func dogWalkCanvas(_ palette: DogWalkThemePalette) -> some View {
