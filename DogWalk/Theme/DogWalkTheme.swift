@@ -180,6 +180,22 @@ struct DogWalkThemePalette {
             )
 
         case .ultraNight:
+            // Ultra stays dark by default. An explicit light appearance or a
+            // light AI palette still needs matching chips, borders and captions.
+            if !isDark {
+                return BaseColors(
+                    canvas: Color(hex: "#F4F6FA")!,
+                    card: Color(hex: "#FFFFFF")!,
+                    innerChip: Color(hex: "#E8EDF5")!,
+                    cardBorder: Color(hex: "#D5DDE8")!,
+                    shadowColor: Color(hex: "#213148")!.opacity(0.08),
+                    accent: Color(hex: "#AE410C")!,
+                    onAccent: .white,
+                    secondaryAccent: Color(hex: "#167849")!,
+                    primaryText: Color(hex: "#171D29")!,
+                    secondaryText: Color(hex: "#4A5568")!
+                )
+            }
             return BaseColors(
                 canvas: Color(hex: "#101319")!,
                 card: Color(hex: "#1A1F28")!,
