@@ -49,7 +49,7 @@
       ],
       "emphasisLine": 0,
       "accent": "amber",
-      "subtitle": "多狗严格隔离统计，默认护 VO2 Max 写入健康"
+      "subtitle": "按狗狗查看统计，按需写入 Apple 健康"
     },
     {
       "id": "dogs",
@@ -73,7 +73,7 @@
       ],
       "emphasisLine": 1,
       "accent": "amber",
-      "subtitle": "免服务器与 MCP，粘贴纯 JSON 即刻预览并同步手表"
+      "subtitle": "粘贴 AI 回复，预览配色和手表布局再应用"
     }
   ]
 }

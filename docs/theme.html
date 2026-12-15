@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>带狗去 · 主题设计指南与调色板</title>
+  <meta name="description" content="带狗去 DogWalk 的 AI 配色、手机布局与 Apple Watch 设计指南。可直接调色并复制兼容的 JSON。">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="theme.css">
+  <script defer src="theme.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true">🐾</span>带狗去 DogWalk</a>
+    <nav class="site-nav" aria-label="主导航">
+      <a href="index.html">产品概览</a><a href="theme.html" aria-current="page">主题指南</a>
+      <a href="privacy.html">隐私政策</a><a href="support.html">技术支持</a>
+    </nav>
+  </header>
+  <main>
+    <section class="hero">
+      <div>
+        <p class="eyebrow">DogWalk &nbsp; / &nbsp; 手动粘贴导入</p>
+        <h1>给散步换个颜色</h1>
+        <p class="lead">选一组配色，或点色块自己调。复制后，在「设置 → 外观主题与 AI 界面定制 → 粘贴并预览」里确认。随时可以撤销上次修改。</p>
+        <div class="actions"><a class="button primary" href="#play">试试调色板</a><a class="button" href="#agent">给 AI 的设计指南</a></div>
+      </div>
+      <div id="preview" aria-label="配色示意，实际效果以 App 预览为准">
+        <div class="preview-title">带狗去 <span id="sample-title">海盐薄荷</span></div>
+        <div class="preview-card">
+          <svg width="90" height="90" viewBox="0 0 96 96" aria-hidden="true">
+            <circle cx="48" cy="48" r="40" fill="none" stroke="currentColor" stroke-width="7" opacity=".08"/>
+            <circle cx="48" cy="48" r="40" fill="none" stroke="var(--color-accent)" stroke-width="7" stroke-dasharray="181 252" stroke-linecap="round" transform="rotate(-90 48 48)"/>
+            <text x="48" y="55" text-anchor="middle" fill="currentColor" font-size="20" font-weight="650">72%</text>
+          </svg>
+          <div><strong>再散步 17 分钟</strong><br>今日已走 2.6 公里</div>
+        </div>
+        <div class="mock-button">开始遛狗</div>
+      </div>
+    </section>
+    <section id="play" aria-labelledby="picker-title">
+      <h2 id="picker-title">挑一种心情</h2>
+      <p class="muted">配色只在本页生成，不会读取你的记录。色块和示意图可预览手机配色，手表单独设置。</p>
+      <div class="picker">
+        <div class="presets">
+          <button type="button" data-preset="mint" aria-pressed="true">海盐薄荷</button>
+          <button type="button" data-preset="sakura" aria-pressed="false">樱花</button>
+          <button type="button" data-preset="night" aria-pressed="false">赛博霓虹</button>
+        </div>
+        <div class="swatches">
+          <label><input type="color" id="accent" value="#14735F">主色</label>
+          <label><input type="color" id="background" value="#EFF8F5">背景</label>
+          <label><input type="color" id="card" value="#FFFFFF">卡片</label>
+          <label><input type="color" id="text" value="#163C32">正文</label>
+        </div>
+        <pre><code id="palette-json" data-example>{"name":"海盐薄荷","accent":"#14735F","background":"#EFF8F5","card":"#FFFFFF","text":"#163C32"}</code></pre>
+        <div class="action-line"><button type="button" class="button primary" data-copy="palette-json">复制这套配色</button><output id="contrast" aria-live="polite"></output></div>
+        <noscript>可手动选中并复制上面的 JSON。互动调色需要浏览器启用 JavaScript。</noscript>
+      </div>
+    </section>
+    <article id="agent">
+      <p class="eyebrow">DogWalk &nbsp; / &nbsp; Agent 设计指南</p>
+      <h2>给 AI 的输出规则</h2>
+      <p><strong>只输出一个有效的 JSON 对象。</strong>使用英文双引号，不加解说、注释或省略号。用户只说了风格词时，仅设计手机配色。最简单的方案只需一个 <code>accent</code>。所有颜色用 <code>#RRGGBB</code>，不要附带透明度。无需询问用户的宠物档案、定位、健康数据或现有配置。</p>
+      <pre><code data-example>{"accent":"#14735F"}</code></pre>
+      <p>推荐给出 <code>name</code>、<code>accent</code>、<code>background</code>、<code>card</code>、<code>text</code>，分别表示主题名、主色、背景、卡片和正文。保证正文在背景与卡片上都清晰，建议对比度至少为 4.5∶1。简版会根据背景明暗选择外观。只改主色时保留原来的明暗偏好。</p>
+      <h3>需要跟随系统切换明暗时</h3>
+      <p>顶层写浅色，另加 <code>dark</code> 写深色。可以补 <code>secondaryText</code>、<code>innerChip</code>、<code>cardBorder</code>、<code>secondaryAccent</code>、<code>canvasGradientEnd</code>。主按钮文字颜色可交给 App 计算。</p>
+      <pre><code id="dual" data-example>{
+  "name": "松间",
+  "accent": "#216343", "background": "#F3F8F2",
+  "card": "#FFFFFF", "text": "#1B3024",
+  "dark": {
+    "accent": "#84DEAE", "background": "#101A15",
+    "card": "#1C2E24", "text": "#ECFFF1"
+  }
+}</code></pre>
+      <button type="button" data-copy="dual">复制明暗双主题</button>
+      <h3>需要改布局或手表时</h3>
+      <p>仅在用户提出要求时增加下列字段。省略的对象字段沿用现有设置，数组会整组替换。每个设置只用一种写法，别把示例拼成多个对象。手表用深色底和醒目的强调色。独立的手表配色放在 <code>watchLayout</code> 里。</p>
+      <pre><code id="advanced" data-example>{
+  "themeTokens": {
+    "customThemeName": "晚风", "appearance": "dark",
+    "typography": "rounded", "surfaceStyle": "warmPaper",
+    "darkPalette": {
+      "canvasHex": "#171C2C", "cardHex": "#222B42",
+      "accentHex": "#FFBB84", "primaryTextHex": "#F8F8FB"
+    }
+  },
+  "phoneChrome": {"homeTitle": "晚风散步"},
+  "watchLayout": {
+    "accentHex": "#FFBB84", "backgroundHex": "#10131E",
+    "pageOrder": ["controls", "quickLog", "status"],
+    "defaultActivePage": 1
+  }
+}</code></pre>
+      <button type="button" data-copy="advanced">复制手机与手表示例</button>
+      <h3>进阶字段速查</h3>
+      <dl>
+        <dt>themeTokens</dt>
+        <dd><code>appearance</code> 选 system、light 或 dark。<code>lightPalette</code> 和 <code>darkPalette</code> 的颜色键为 canvasHex、canvasGradientEndHex、cardHex、innerChipHex、cardBorderHex、accentHex、secondaryAccentHex、primaryTextHex、secondaryTextHex、onAccentHex。</dd>
+        <dd><code>surfaceStyle</code> 选 warmPaper、liquidGlass、softElevated、outlinedMinimal、tintedGradient。<code>typography</code> 选 rounded、modernSans、editorialSerif、technicalMono。<code>density</code> 选 compact、comfortable、spacious。圆角 <code>cardCornerRadius</code> 为 8 到 32，阴影 <code>shadowIntensity</code> 为 0 到 1.5。</dd>
+        <dt>navigationTabs · defaultTab</dt>
+        <dd>导航数组各项用 kind、enabled、customTitle、customSymbol。kind 和默认页只能是 walks、footprints、dogs、settings。保留 settings 和至少一个可用首页。图标填 SF Symbols 名称。</dd>
+        <dt>phoneHomeModules · customCards</dt>
+        <dd>模块数组每项提供 kind 和 enabled，可加 customTitle、columnSpan（1 半宽、2 全宽）、maxItems、hiddenElements。kind 支持 greetingHeader、weatherPawTip、agentBriefing、todayProgressHero、quickActions、standalonePotty、weeklyOverviewMini、dogProfileMini、footprintsMini、recentWalks、customCard。</dd>
+        <dd>自定义卡片最多 8 张。每张用唯一 id、title 和 template（note、metrics、checklist、progress 或 actionLauncher），可加 subtitle、badge、icon、accentHex、backgroundHex、progressValue（0 到 1）与 items 数组。模块用 customCardID 引用卡片。卡片条目提供 label，可带 value、icon、done、action、tintHex。</dd>
+        <dt>phoneChrome · customGreeting · agentBriefing</dt>
+        <dd>首页标题用 homeTitle。toolbarActions 为最多 4 个动作的数组。quickActionButtons 数组各项用 action、title、icon、tintHex、prominent。动作只支持 startWalk、logPee、logPoop、logWater、openStats、openThemeSettings、openManualWalk、openFootprints、openDogs、openSettings。问候语为字符串，简报用 title、message 和可选的 badge。不要编造健康或运动事实。</dd>
+        <dt>watchLayout</dt>
+        <dd>pageOrder 数组包含 controls、quickLog、status 各一次。defaultActivePage 是 0 到 2 的整数下标。quickButtons 可选 pee、poop、social、water。primaryMetrics 可选 duration、distance、puppyCap、heartRate。还可设 buttonLabels、quickSocialTitles、idleHeadline、idleTipText、showIdleTip、compactMetrics。</dd>
+      </dl>
+      <h3>导入遇到问题</h3>
+      <p>只复制一套设计，并核对错误提示里的字段名。过长或不完整的回复可以让 AI 先返回五个简版字段。编辑框的「试用示例」可帮你排查当前版本是否支持简版。旧版本请使用上面的完整字段写法。</p>
+      <p><a href="https://github.com/yuyun2000/dogwalk/blob/main/Packages/DogWalkCore/Sources/DogWalkCore/Models/ThemeAndLayoutSpec.swift">查看完整字段定义</a> · <a href="support.html">技术支持</a></p>
+    </article>
+  </main>
+  <footer class="site-footer">带狗去 DogWalk　<a href="privacy.html">隐私政策</a></footer>
+</body>
+</html>

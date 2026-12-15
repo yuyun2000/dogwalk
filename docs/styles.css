@@ -26,6 +26,7 @@ a:focus-visible, summary:focus-visible { outline: 3px solid var(--warm); outline
 header, main, footer { width: min(1040px, calc(100% - 40px)); margin: auto; }
 .site-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
@@ -52,7 +53,7 @@ header, main, footer { width: min(1040px, calc(100% - 40px)); margin: auto; }
   color: #fff;
   font-size: 19px;
 }
-.site-nav { display: flex; gap: 22px; font-size: 15px; }
+.site-nav { display: flex; flex-wrap: wrap; gap: 16px; font-size: 15px; }
 .site-nav a { text-decoration: none; color: var(--muted); }
 .site-nav a[aria-current="page"] { color: var(--accent); font-weight: 700; }
 .hero {
@@ -144,7 +145,7 @@ p { margin: 0 0 16px; }
 }
 .band h2 { margin-top: 0; }
 .band p:last-child { margin-bottom: 0; }
-.article { max-width: 780px; padding: 34px 0 56px; }
+.article { overflow-wrap: anywhere; max-width: 780px; padding: 34px 0 56px; }
 .article h1 { font-size: 38px; margin-top: 10px; }
 .article h2 { font-size: 22px; border-top: 1px solid var(--line); padding-top: 24px; margin-top: 28px; }
 .article ul { padding-left: 22px; }
@@ -189,7 +190,7 @@ details p { color: var(--muted); margin: 12px 0 0; font-size: 15.5px; }
 @media (max-width: 420px) {
   header, main, footer { width: calc(100% - 28px); }
   .site-header { flex-wrap: wrap; gap: 12px; }
-  .site-nav { width: 100%; justify-content: space-between; }
+  .site-nav { width: 100%; gap: 8px; justify-content: space-between; }
 }
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }

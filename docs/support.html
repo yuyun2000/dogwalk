@@ -15,6 +15,7 @@
     </a>
     <nav class="site-nav" aria-label="主导航">
       <a href="index.html">产品概览</a>
+      <a href="theme.html">主题指南</a>
       <a href="privacy.html">隐私政策</a>
       <a href="support.html" aria-current="page">技术支持</a>
     </nav>
@@ -32,7 +33,7 @@
       <p style="margin-bottom:8px">支持与隐私联系邮箱：</p>
       <a href="mailto:martinyun@gmail.com">martinyun@gmail.com</a>
       <p style="margin:12px 0 0;font-size:14px;color:var(--muted)">
-        反馈问题时建议附上你的设备型号、iOS / watchOS 系统版本与问题简述；请勿在邮件中附带个人身份证件或敏感家庭住址。
+        反馈问题时建议附上你的设备型号、iOS / watchOS 系统版本与问题简述；请勿附上备份文件、精确路线或其他隐私信息。
       </p>
     </div>
 
@@ -41,35 +42,35 @@
     <details open>
       <summary>我的遛狗数据是如何备份和换机迁移的？需要注册账号吗？</summary>
       <p>
-        不需要注册任何账号。应用默认通过你设备当前登录的 Apple 账号将数据自动加密同步到你的 iCloud（CloudKit）私有空间，换新 iPhone 登录同一 Apple 账号即可自动恢复。此外，你随时可以在「设置 → iCloud 云同步、备份与遛狗人」中手动导出无损 <code>.dogwalk</code> 全量备份或单次 GPX 文件作为离线备份。
+        无需单独注册账号。使用同一 Apple 账号且开启 iCloud 同步时，狗狗档案、普通遛狗记录和照片等会陆续同步。Apple 健康补录、训练标识与平均心率只保存在本机健康库。换机前请在「设置 → iCloud 云同步、备份与遛狗人」生成并保存 <code>.dogwalk</code> 备份，在新机同一页面导入。如果普通记录已同步到新机，可以在确认页选择补回缺失的健康关联。此选项默认关闭，以免恢复你曾主动删除的信息。文件未加密，可能含精确路线和健康数据，请妥善保管。旧版 JSON 分卷也可逐卷导入。
       </p>
     </details>
 
     <details>
       <summary>出门只戴 Apple Watch 不带手机，可以记录遛狗吗？</summary>
       <p>
-        可以。手表端支持独立运行，开启遛狗后会自动通过手表 GPS 记录路线、时长、距离与心率，并支持抬腕一键标记尿尿、便便性状、社会化与喝水。回家回到手机连接范围后，完整轨迹与事件会自动同步回 iPhone。
+        可以。手表可独立计时和打点，获得相关权限后可记录路线和心率。离线结束后，等待手表与 iPhone 重新连接再查看记录。传送可能需要一些时间，请先确认手机端已收到记录再删除手表上的应用。
       </p>
     </details>
 
     <details>
       <summary>为什么默认把遛狗写入 Apple 健康的「其他体能训练」？</summary>
       <p>
-        狗狗在路边频繁嗅闻停顿会导致配速忽快忽慢，如果直接记为「户外步行」，Apple 健康可能会误判你的有氧适能（VO2 Max）下降。默认使用「其他体能训练」既能正常闭合活动圆环、保留 GPS 路线与心率，又能保护你的有氧适能评估；你也可以随时在「设置 → Apple 健康」中切换为「户外步行」或「仅本机保存」。
+        「其他体能训练」适合包含频繁停留的散步。你可在「设置 → Apple 健康」中切换为「户外步行」或选择不写入 Apple 健康。是否写入 Apple 健康与 iCloud 同步可分别设置。
       </p>
     </details>
 
     <details>
       <summary>如何用自己的 AI 为「带狗去」定制主题和首页排版？</summary>
       <p>
-        进入「设置 → 外观主题与 AI 界面定制」，点击「① 复制提示词」发给 ChatGPT、Claude、DeepSeek、豆包等任意 AI，告诉它你喜欢的配色、字体、圆角、卡片模块或手表按钮排列；复制 AI 的完整回复回到 App 点「② 粘贴 AI 方案」，即可自动解析 JSON、实时预览并一键应用到手机和手表，且随时支持一键撤销回上一版。
+        在「设置 → 外观主题与 AI 界面定制」复制提示词，发给常用的 AI，再告诉它想要的颜色。把回复粘贴回应用，先预览再应用。如果 AI 不能打开网页，可请它照提示词里的示例只返回一份 JSON。需要调整首页模块或手表布局时，可参考<a href="theme.html">主题设计指南</a>。请勿将健康记录或备份文件发给 AI。
       </p>
     </details>
 
     <details>
       <summary>如何彻底删除本机和 iCloud 中的全部数据？</summary>
       <p>
-        你可以在应用内逐条删除遛狗记录、狗狗档案或旅行日记（开启 iCloud 同步时会自动同步删除）。若希望一次性彻底清除云端数据，可在 iPhone 系统「设置 → Apple 账号 → iCloud → 管理储存空间」中删除「带狗去」的数据，并卸载应用清除本机副本。
+        你可以在应用内逐条删除遛狗记录、狗狗档案或旅行日记。开启 iCloud 同步时，删除也会同步。可在 iPhone 系统「设置 → Apple 账号 → iCloud」中管理云端数据。删除应用后，已导出的文件和 Apple 健康里的训练仍需分别管理。
       </p>
     </details>
   </main>
@@ -81,7 +82,7 @@
       <a href="support.html">技术支持</a>
       <a href="mailto:martinyun@gmail.com">martinyun@gmail.com</a>
     </p>
-    <p>© 2026 带狗去（DogWalk）个人开发者 · 纯静态页面，无 Cookie、无脚本、无追踪。</p>
+    <p>© 2026 带狗去（DogWalk）个人开发者 · 纯静态页面，无 Cookie、无追踪脚本。</p>
   </footer>
 </body>
 </html>
