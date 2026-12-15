@@ -135,8 +135,43 @@ struct HomeLayoutTests {
         layout = AgentUILayoutSpec()
         layout.phoneHomeModules[1].styleVariant = "compact"
         #expect(!layout.supportsSimpleHome)
-        #expect(!AgentUILayoutSpec(cornerStyle: .plush).supportsSimpleHome)
         #expect(!AgentUILayoutSpec(navigationTabs: [.init(kind: .dogs)]).supportsSimpleHome)
+    }
+
+    @Test("只更换主题时保留简洁首页偏好，已编排的布局也不被覆盖")
+    func paletteOnly() throws {
+        let raw = ##"{"name":"霓虹","appearance":"dark","accent":"#00E5FF","background":"#070B14","surfaceStyle":"outlinedMinimal"}"##
+        let simple = try AgentLayoutJSONExtractor.parse(rawText: raw).layout
+        #expect(simple.supportsSimpleHome)
+        #expect(simple.themeTokens?.darkPalette?.accentHex == "#00E5FF")
+        #expect(AgentUILayoutSpec(theme: .oatLatte, cornerStyle: .plush).supportsSimpleHome)
+        let old = try AgentLayoutJSONExtractor.parse(rawText: """
+            {"modules":[{"kind":"quickActions","shape":"rounded"},{"card":"water"}],
+             "cards":[{"id":"water","title":"饮水"}],"actions":["startWalk","logWater"],
+             "toolbar":["openStats"],"tabs":["walks","settings"],"watchLayout":{"quickButtons":["water"]}}
+            """).layout
+        let recolored = try AgentLayoutJSONExtractor.parse(rawText: raw, mergingOnto: old).layout
+        #expect(!recolored.supportsSimpleHome)
+        #expect(recolored.phoneHomeModules == old.phoneHomeModules)
+        #expect(recolored.navigationTabs == old.navigationTabs)
+        #expect(recolored.phoneChrome == old.phoneChrome)
+        #expect(recolored.customCards == old.customCards)
+        #expect(recolored.watchLayout == old.watchLayout)
+    }
+
+    @Test("工具栏省略时保持原菜单，显式空数组清空默认动作并可存储")
+    func emptyToolbar() throws {
+        let base = AgentUILayoutSpec(phoneChrome: .init(homeTitle: "散步", toolbarActions: [.openStats]))
+        let retained = try AgentLayoutJSONExtractor.parse(rawText: "{actions:['startWalk']}", mergingOnto: base).layout
+        #expect(retained.phoneChrome?.toolbarActions == [.openStats])
+        let cleared = try AgentLayoutJSONExtractor.parse(rawText: "{toolbar:[]}", mergingOnto: retained).layout
+        #expect(cleared.phoneChrome?.toolbarActions == [])
+        #expect(cleared.phoneChrome?.homeTitle == "散步")
+        #expect(cleared.phoneChrome?.quickActionButtons == retained.phoneChrome?.quickActionButtons)
+        let data = try DogWalkJSON.makeEncoder().encode(cleared)
+        let copy = try DogWalkJSON.makeDecoder().decode(AgentUILayoutSpec.self, from: data).sanitized()
+        #expect(copy.phoneChrome?.toolbarActions == [])
+        #expect(AgentUILayoutSpec.default.sanitized().phoneChrome?.toolbarActions == nil)
     }
 
     @Test("部分模型在紧凑模式中返回指标列表，保留主指标并说明转换")

@@ -328,13 +328,15 @@ private struct PhoneLayoutPreview: View {
     private var rows: [[PhoneHomeModuleConfig]] {
         let modules = layout.phoneHomeModules.filter { item in
             switch item.kind {
-            case .greetingHeader: !(item.isElementHidden("headline") && item.isElementHidden("subtitle"))
             case .agentBriefing: layout.agentBriefing != nil
             case .weatherPawTip: settings.weatherTipEnabled
             default: true
             }
         }
-        return PhoneHomeModuleConfig.packedRows(modules, allowsTwoColumns: pageWidth >= 350 && typeSize < .xxLarge)
+        return HomeNavigation.packedRows(
+            modules, simpleHome: !settings.showFullHome && layout.supportsSimpleHome,
+            allowsTwoColumns: pageWidth >= 350 && typeSize < .xxLarge
+        )
     }
 
     var body: some View {
@@ -348,7 +350,12 @@ private struct PhoneLayoutPreview: View {
                 HStack(alignment: .top, spacing: 6) {
                     ForEach(items) { item in
                         if item.kind == .quickActions {
-                            actionGroup(item, halfWidth: items.count > 1)
+                            HomeActions(config: item, buttons: layout.phoneChrome?.quickActionButtons,
+                                        palette: palette, dogName: nil, recording: false, perform: { _ in })
+                                .allowsHitTesting(false)
+                                .accessibilityElement(children: .combine)
+                                .accessibilityRemoveTraits(.isButton)
+                                .frame(maxWidth: .infinity)
                         } else {
                             card(item)
                         }
@@ -405,14 +412,4 @@ private struct PhoneLayoutPreview: View {
         .overlay(outline.stroke(palette.cardBorder))
     }
 
-    private func actionGroup(_ item: PhoneHomeModuleConfig, halfWidth: Bool) -> some View {
-        var config = item
-        config.columnSpan = halfWidth ? 1 : 2
-        return HomeActions(config: config, buttons: layout.phoneChrome?.quickActionButtons,
-                           palette: palette, dogName: nil, recording: false, perform: { _ in })
-            .allowsHitTesting(false)
-            .accessibilityElement(children: .combine)
-            .accessibilityRemoveTraits(.isButton)
-            .frame(maxWidth: .infinity)
-    }
 }

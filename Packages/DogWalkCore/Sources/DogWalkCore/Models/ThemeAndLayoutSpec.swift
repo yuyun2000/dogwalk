@@ -1186,8 +1186,8 @@ public struct AgentUILayoutSpec: Codable, Hashable, Sendable {
             }
             if let tb = chrome.toolbarActions {
                 var seen = Set<AgentAppActionKind>()
-                let unique = Array(tb.filter { seen.insert($0).inserted }.prefix(4))
-                chrome.toolbarActions = unique.isEmpty ? nil : unique
+                // nil 沿用默认菜单，显式 [] 则不添加默认操作。
+                chrome.toolbarActions = Array(tb.filter { seen.insert($0).inserted }.prefix(4))
             }
             if let qa = chrome.quickActionButtons {
                 var visible = Array(qa.prefix(6))

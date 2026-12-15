@@ -112,32 +112,17 @@ struct WalksHomeView: View {
 
     /// 将启用模块按 `columnSpan` 打包为单列行与双列并排行（相邻两个 `columnSpan == 1` 自动横向并排）。
     private var packedLayoutRows: [HomeLayoutRow] {
-        var visible = settings.uiLayout.phoneHomeModules.filter { isModuleCurrentlyVisible($0) }
-        if simpleHome {
-            // Keep the primary action above weather and history, even at larger text sizes.
-            if let weatherIndex = visible.firstIndex(where: { $0.kind == .weatherPawTip }),
-               let quickIndex = visible.firstIndex(where: { $0.kind == .quickActions }), weatherIndex < quickIndex {
-                let weather = visible.remove(at: weatherIndex)
-                visible.insert(weather, at: quickIndex)
-            }
-        }
-        let allowPair = pageWidth >= 350 && typeSize < .xxLarge
-        return PhoneHomeModuleConfig.packedRows(visible, allowsTwoColumns: allowPair).map { row in
-            // An unpaired half-width request gets all of the available space.
-            let modules = row.map { item in
-                var item = item
-                if row.count == 1 { item.columnSpan = 2 }
-                return item
-            }
-            return HomeLayoutRow(id: modules.map(\.id).joined(separator: "+"), modules: modules)
+        let visible = settings.uiLayout.phoneHomeModules.filter(isModuleCurrentlyVisible)
+        return HomeNavigation.packedRows(
+            visible, simpleHome: simpleHome, allowsTwoColumns: pageWidth >= 350 && typeSize < .xxLarge
+        ).map { modules in
+            HomeLayoutRow(id: modules.map(\.id).joined(separator: "+"), modules: modules)
         }
     }
 
     private func isModuleCurrentlyVisible(_ mod: PhoneHomeModuleConfig) -> Bool {
         guard mod.enabled else { return false }
         switch mod.kind {
-        case .greetingHeader:
-            return !simpleHome && !(mod.isElementHidden("headline") && mod.isElementHidden("subtitle"))
         case .weeklyOverviewMini:
             return !simpleHome || cachedWeeklyReport.totalWalks > 0
         case .recentWalks:
@@ -329,20 +314,22 @@ struct WalksHomeView: View {
                 .accessibilityLabel("切换当前狗狗，当前为\(activeDog?.name ?? "未选择")")
             }
         }
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu {
-                ForEach(navigation.moreActions) { act in
-                    Button(act.defaultTitle, systemImage: act.defaultSymbol) { performAgentAction(act) }
+        if settings.uiLayout.supportsSimpleHome || !navigation.moreActions.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) {
+                Menu {
+                    ForEach(navigation.moreActions) { act in
+                        Button(act.defaultTitle, systemImage: act.defaultSymbol) { performAgentAction(act) }
+                    }
+                    if settings.uiLayout.supportsSimpleHome {
+                        Divider()
+                        Toggle("完整首页", isOn: Binding(
+                            get: { settings.showFullHome },
+                            set: { settings.showFullHome = $0 }
+                        ))
+                    }
+                } label: {
+                    Label("更多", systemImage: "ellipsis.circle")
                 }
-                if settings.uiLayout.supportsSimpleHome {
-                    Divider()
-                    Toggle("完整首页", isOn: Binding(
-                        get: { settings.showFullHome },
-                        set: { settings.showFullHome = $0 }
-                    ))
-                }
-            } label: {
-                Label("更多", systemImage: "ellipsis.circle")
             }
         }
     }

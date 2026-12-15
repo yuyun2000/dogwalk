@@ -8,13 +8,8 @@ public enum QuickStartProfile {
 }
 
 public extension AgentUILayoutSpec {
-    /// Keep explicit layouts and custom AI themes intact, including custom action bars and tokens.
+    /// 仅换色或外观时沿用用户的简洁首页偏好。显式编排的模块和操作区使用完整布局。
     var supportsSimpleHome: Bool {
-        theme == .sunlitMeadow &&
-        cornerStyle == .cozy &&
-        themeTokens == nil &&
-        customAccentHex == nil &&
-        designedBy == nil &&
         phoneHomeModules == Self.defaultPhoneModules &&
         effectiveNavigationTabs == Self.defaultTabs &&
         (defaultTab == nil || defaultTab == .walks) &&
