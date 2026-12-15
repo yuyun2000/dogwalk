@@ -21,267 +21,164 @@ public enum AgentLayoutParseError: LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .emptyInput:
-            return "剪贴板或输入内容为空，请先复制 AI 输出的设计方案。"
+            return "请先复制 AI 输出的设计方案。"
         case .noJSONFound:
-            return "未在粘贴内容中找到 JSON 代码块（请确保 AI 输出了完整的 `{ ... }` 设计 JSON）。"
+            return "没找到设计方案。请复制包含 { 和 } 的整段 JSON。"
         case .invalidJSON(let detail):
-            return "JSON 格式有误，无法解析：\(detail)"
+            return detail
         case .unsupportedPayload:
-            return "这段 JSON 不包含可识别的「带狗去」主题或布局字段（如 theme、themeTokens、phoneHomeModules、navigationTabs、customCards 或 watchLayout）。"
+            return "没找到可用的配色或布局。请让 AI 至少给出一个颜色，例如 {\"accent\":\"#14735F\"}。"
         }
     }
 }
 
-/// 智能提取并解析任意 AI/Agent（ChatGPT / Claude / DeepSeek / 豆包 / 本地 Agent）聊天回复中的界面设计 JSON。
-///
-/// 零配置、无需 MCP 服务器：
-/// - 支持从带中文说明的整段聊天回复中自动抽取 ```json ... ``` 或最外层 `{ ... }`；
-/// - 兼容 3 种格式：直接 `AgentUILayoutSpec` JSON、`AgentInboxProposal` 包装格式、以及 snake_case 字段命名；
-/// - 基于 `baseLayout` 做增量合并（Agent 没写到的字段保留用户原有配置），再执行严格 `sanitized()` 兜底。
+/// 仅用于用户手动粘贴或选文件预览。同步目录和自动采纳仍走原有 Codable 协议。
 public enum AgentLayoutJSONExtractor {
-    private static let maxInputChars = 256 * 1024
-
     public static func parse(
         rawText: String,
         mergingOnto baseLayout: AgentUILayoutSpec = .default
     ) throws -> ParsedAgentLayoutResult {
-        let trimmed = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { throw AgentLayoutParseError.emptyInput }
-        guard trimmed.count <= maxInputChars else {
-            throw AgentLayoutParseError.invalidJSON("内容过长（超过 256 KB 上限）")
+        guard rawText.utf8.count <= 256 * 1024 else {
+            throw AgentLayoutParseError.invalidJSON("内容超过 256 KB，请只复制一份主题 JSON。")
+        }
+        var text = rawText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { throw AgentLayoutParseError.emptyInput }
+
+        // 有些复制按钮返回的是经过一次 JSON 编码的字符串。
+        if text.hasPrefix("\""), let unwrapped = try? JSONDecoder().decode(String.self, from: Data(text.utf8)) {
+            text = unwrapped
         }
 
-        let jsonCandidates = extractJSONCandidates(from: trimmed)
-        guard !jsonCandidates.isEmpty else {
-            throw AgentLayoutParseError.noJSONFound
-        }
-
-        var lastError: Error?
-        for candidate in jsonCandidates {
+        var problem: AgentLayoutParseError = .noJSONFound
+        var result: ParsedAgentLayoutResult?
+        for candidate in try candidates(in: text) {
+            let parsed: ParsedAgentLayoutResult
             do {
-                return try decodeCandidate(candidate, mergingOnto: baseLayout)
+                let root = try object(in: candidate)
+                parsed = try PastedLayoutPatch.parse(root, mergingOnto: baseLayout)
+            } catch let error as AgentLayoutParseError {
+                // 说明文字里的 {} 不应盖过真正的字段错误。
+                if case .unsupportedPayload = error, case .invalidJSON = problem { continue }
+                problem = error
+                continue
+            } catch let error as DecodingError {
+                problem = fieldError(error)
+                continue
             } catch {
-                lastError = error
+                problem = .invalidJSON("无法读取设计方案。请检查颜色和布局字段的格式。")
+                continue
             }
+            guard result == nil else {
+                throw AgentLayoutParseError.invalidJSON("找到了多个设计方案。请只复制其中一份。")
+            }
+            result = parsed
         }
-        if let parseErr = lastError as? AgentLayoutParseError {
-            throw parseErr
-        }
-        throw AgentLayoutParseError.invalidJSON(lastError?.localizedDescription ?? "未知解析错误")
+        guard let result else { throw problem }
+        return result
     }
 
-    private static func decodeCandidate(
-        _ jsonText: String,
-        mergingOnto baseLayout: AgentUILayoutSpec
-    ) throws -> ParsedAgentLayoutResult {
-        guard let rawData = jsonText.data(using: .utf8) else {
-            throw AgentLayoutParseError.invalidJSON("非 UTF-8 文本")
+    private static func fieldError(_ error: DecodingError) -> AgentLayoutParseError {
+        var path: [any CodingKey]
+        switch error {
+        case let .keyNotFound(key, context): path = context.codingPath + [key]
+        case let .typeMismatch(_, context), let .valueNotFound(_, context),
+             let .dataCorrupted(context): path = context.codingPath
+        @unknown default: path = []
         }
-        let anyObj: Any
+        let key = path.map { $0.intValue.map { "[\($0)]" } ?? $0.stringValue }.joined(separator: ".")
+        return .invalidJSON("请检查 \(key) 是否缺失或类型有误。也可以只复制配色部分。")
+    }
+
+    private static func object(in text: String) throws -> [String: Any] {
         do {
-            anyObj = try JSONSerialization.jsonObject(with: rawData, options: [])
+            // Foundation 负责语法分析，包括单引号、注释、未加引号的键和尾随逗号。
+            let value = try JSONSerialization.jsonObject(with: Data(text.utf8), options: [.json5Allowed])
+            guard let root = value as? [String: Any], JSONSerialization.isValidJSONObject(root) else {
+                throw AgentLayoutParseError.unsupportedPayload
+            }
+            return root
+        } catch let error as AgentLayoutParseError {
+            throw error
         } catch {
-            throw AgentLayoutParseError.invalidJSON(error.localizedDescription)
+            let offset = (error as NSError).userInfo["NSJSONSerializationErrorIndex"] as? Int ?? 0
+            let line = 1 + text.utf8.prefix(max(offset, 0)).filter { $0 == 10 }.count
+            throw AgentLayoutParseError.invalidJSON("JSON 第 \(line) 行附近有误，请检查双引号、冒号和逗号。")
         }
-        guard let rootDict = anyObj as? [String: Any] else {
-            throw AgentLayoutParseError.invalidJSON("根节点必须是 JSON 对象 `{ ... }`")
-        }
-
-        // 1. 若是 AgentInboxProposal 外壳（含 uiLayout / ui_layout 字段），自动拆壳
-        let designer = (rootDict["proposedBy"] as? String)
-            ?? (rootDict["proposed_by"] as? String)
-            ?? (rootDict["designedBy"] as? String)
-            ?? (rootDict["designed_by"] as? String)
-        let summaryNote = (rootDict["text"] as? String) ?? (rootDict["reason"] as? String)
-
-        let rawLayoutDict: [String: Any]
-        if let nested = (rootDict["uiLayout"] as? [String: Any]) ?? (rootDict["ui_layout"] as? [String: Any]) {
-            rawLayoutDict = nested
-        } else {
-            rawLayoutDict = rootDict
-        }
-
-        // 2. 兼容 snake_case 与 camelCase 键名归一化
-        let normalized = normalizeLayoutKeys(rawLayoutDict)
-        let recognizedKeys: Set<String> = [
-            "theme", "customAccentHex", "cornerStyle", "customGreeting", "agentBriefing",
-            "phoneHomeModules", "watchLayout", "themeTokens", "navigationTabs", "defaultTab",
-            "phoneChrome", "customCards", "designedBy"
-        ]
-        if Set(normalized.keys).isDisjoint(with: recognizedKeys) {
-            throw AgentLayoutParseError.unsupportedPayload
-        }
-
-        // 3. 以用户当前配置为底稿增量合并（防止 AI 只给 themeTokens 时意外重置手表或首页其他项）
-        let encoder = DogWalkJSON.makeEncoder(prettyPrinted: false)
-        let baseData = try encoder.encode(baseLayout)
-        var merged = (try JSONSerialization.jsonObject(with: baseData) as? [String: Any]) ?? [:]
-        for (k, v) in normalized {
-            if k == "watchLayout", let baseWatch = merged["watchLayout"] as? [String: Any], let newWatch = v as? [String: Any] {
-                var w = baseWatch
-                for (wk, wv) in newWatch { w[wk] = wv }
-                merged["watchLayout"] = w
-            } else if k == "themeTokens", let baseTokens = merged["themeTokens"] as? [String: Any], let newTokens = v as? [String: Any] {
-                var t = baseTokens
-                for (tk, tv) in newTokens { t[tk] = tv }
-                merged["themeTokens"] = t
-            } else {
-                merged[k] = v
-            }
-        }
-        merged["schemaVersion"] = "2.0"
-
-        let mergedData = try JSONSerialization.data(withJSONObject: merged, options: [])
-        var decoded = try DogWalkJSON.makeDecoder().decode(AgentUILayoutSpec.self, from: mergedData)
-        let finalDesigner = (designer?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
-            ?? decoded.designedBy
-            ?? "AI 助手"
-        decoded.designedBy = finalDesigner
-        decoded.updatedAt = .now
-
-        return ParsedAgentLayoutResult(
-            layout: decoded.sanitized(),
-            designerName: finalDesigner,
-            summaryNote: summaryNote?.trimmingCharacters(in: .whitespacesAndNewlines)
-        )
     }
 
-    /// 将常见的 snake_case 顶层/嵌套键名映射为 `AgentUILayoutSpec` 的标准 camelCase 键名。
-    private static func normalizeLayoutKeys(_ input: [String: Any]) -> [String: Any] {
-        let topMap: [String: String] = [
-            "schema_version": "schemaVersion",
-            "custom_accent_hex": "customAccentHex",
-            "corner_style": "cornerStyle",
-            "custom_greeting": "customGreeting",
-            "agent_briefing": "agentBriefing",
-            "phone_home_modules": "phoneHomeModules",
-            "watch_layout": "watchLayout",
-            "designed_by": "designedBy",
-            "theme_tokens": "themeTokens",
-            "navigation_tabs": "navigationTabs",
-            "default_tab": "defaultTab",
-            "phone_chrome": "phoneChrome",
-            "custom_cards": "customCards",
-            "updated_at": "updatedAt"
-        ]
-        var out: [String: Any] = [:]
-        for (k, v) in input {
-            let mapped = topMap[k] ?? k
-            out[mapped] = v
-        }
-
-        // 兼容 MCP 风格的扁平 watch_* / briefing_* 字段
-        var watchDict = (out["watchLayout"] as? [String: Any]) ?? [:]
-        let flatWatchMap: [String: String] = [
-            "watch_default_page": "defaultActivePage",
-            "watch_quick_buttons": "quickButtons",
-            "watch_primary_metrics": "primaryMetrics",
-            "watch_quick_social_titles": "quickSocialTitles",
-            "watch_idle_tip": "idleTipText",
-            "watch_accent_hex": "accentHex",
-            "watch_background_hex": "backgroundHex",
-            "watch_page_order": "pageOrder",
-            "watch_button_labels": "buttonLabels",
-            "watch_idle_headline": "idleHeadline",
-            "watch_show_idle_tip": "showIdleTip",
-            "watch_compact_metrics": "compactMetrics"
-        ]
-        var touchedWatch = false
-        for (flatKey, nestedKey) in flatWatchMap {
-            if let val = out.removeValue(forKey: flatKey) {
-                watchDict[nestedKey] = val
-                touchedWatch = true
-            }
-        }
-        if touchedWatch {
-            out["watchLayout"] = watchDict
-        }
-
-        if let bTitle = out.removeValue(forKey: "briefing_title") as? String,
-           let bMsg = out.removeValue(forKey: "briefing_message") as? String {
-            var briefing: [String: Any] = [
-                "title": bTitle,
-                "message": bMsg,
-                "updatedBy": (out["designedBy"] as? String) ?? "AI 助手",
-                "updatedAt": ISO8601DateFormatter().string(from: .now)
-            ]
-            if let badge = out.removeValue(forKey: "briefing_badge") as? String {
-                briefing["badge"] = badge
-            }
-            out["agentBriefing"] = briefing
-        }
-
-        return out
-    }
-
-    /// 从任意混排文本中提取候选 JSON 对象（优先 ```json 代码块，其次扫描最外层平衡 `{ ... }`）。
-    private static func extractJSONCandidates(from text: String) -> [String] {
-        var candidates: [String] = []
-
-        // 1. 提取所有 Markdown fenced code blocks (```json ... ``` 或 ``` ... ```)
-        let lines = text.components(separatedBy: .newlines)
-        var inFence = false
-        var buffer: [String] = []
-        for line in lines {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("```") {
-                if inFence {
-                    let block = buffer.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
-                    if block.hasPrefix("{") && block.hasSuffix("}") {
-                        candidates.append(block)
-                    }
-                    buffer = []
-                    inFence = false
-                } else {
-                    inFence = true
-                    buffer = []
-                }
-            } else if inFence {
-                buffer.append(line)
-            }
-        }
-
-        // 2. 扫描文本中最外层配对的 `{ ... }`（正确跳过双引号字符串与转义字符）
-        if let balanced = extractOutermostBracedJSON(from: text), !candidates.contains(balanced) {
-            candidates.append(balanced)
-        }
-        return candidates
-    }
-
-    private static func extractOutermostBracedJSON(from text: String) -> String? {
-        var startIndex: String.Index?
+    /// 从整段聊天中逐个提取外层对象。只在字符串之外修正全角符号，保留文案和转义字符。
+    private static func candidates(in text: String) throws -> [String] {
+        var results: [String] = []
+        var buffer = ""
         var depth = 0
-        var inString = false
+        var quote: Character?
         var escaped = false
-
-        var idx = text.startIndex
-        while idx < text.endIndex {
-            let ch = text[idx]
-            if inString {
+        var commentEnd: Character?
+        var i = text.startIndex
+        while i < text.endIndex {
+            let ch = text[i]
+            i = text.index(after: i)
+            if depth == 0, ch != "{", ch != "｛" { continue }
+            if let end = commentEnd {
+                if end == "\n", ch.isNewline {
+                    buffer.append("\n")
+                    commentEnd = nil
+                } else if end == "*", ch == "*", i < text.endIndex, text[i] == "/" {
+                    i = text.index(after: i)
+                    commentEnd = nil
+                }
+                continue
+            }
+            if let end = quote {
                 if escaped {
                     escaped = false
                 } else if ch == "\\" {
                     escaped = true
-                } else if ch == "\"" {
-                    inString = false
+                } else if ch == end {
+                    quote = nil
+                    buffer.append(end == "'" ? "'" : "\"")
+                    continue
+                } else if ch == "\"", end != "'" {
+                    buffer.append("\\")
                 }
-            } else {
-                if ch == "\"" {
-                    inString = true
-                } else if ch == "{" {
-                    if depth == 0 { startIndex = idx }
-                    depth += 1
-                } else if ch == "}" {
-                    if depth > 0 {
-                        depth -= 1
-                        if depth == 0, let start = startIndex {
-                            return String(text[start...idx])
-                        }
-                    }
-                }
+                buffer.append(ch)
+                continue
             }
-            idx = text.index(after: idx)
+            switch ch {
+            case "/", "／":
+                if i < text.endIndex, text[i] == "/" || text[i] == "*" {
+                    commentEnd = text[i] == "/" ? "\n" : "*"
+                    i = text.index(after: i)
+                    buffer.append(" ")
+                } else {
+                    buffer.append(ch)
+                }
+            case "\"", "'", "“", "‘", "＂":
+                quote = ch == "“" ? "”" : (ch == "‘" ? "’" : ch)
+                buffer.append(ch == "'" ? "'" : "\"")
+            case "{", "｛", "[", "［":
+                depth += 1
+                guard depth <= 48 else { throw AgentLayoutParseError.invalidJSON("JSON 嵌套过深，请精简设计方案。") }
+                buffer.append(ch == "{" || ch == "｛" ? "{" : "[")
+            case "}", "｝", "]", "］":
+                depth -= 1
+                buffer.append(ch == "}" || ch == "｝" ? "}" : "]")
+                if depth == 0 {
+                    guard results.count < 32 else {
+                        throw AgentLayoutParseError.invalidJSON("内容太多，请只复制一份主题 JSON。")
+                    }
+                    results.append(buffer)
+                    buffer = ""
+                }
+            case "：": buffer.append(":")
+            case "，": buffer.append(",")
+            case "　", "\u{FEFF}", "\u{200B}": buffer.append(" ")
+            default: buffer.append(ch)
+            }
         }
-        return nil
+        guard depth == 0 else {
+            throw AgentLayoutParseError.invalidJSON("JSON 没有复制完整。请检查引号是否成对，并复制到最后一个 }。")
+        }
+        return results
     }
 }
