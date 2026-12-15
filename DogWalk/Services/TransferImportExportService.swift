@@ -36,6 +36,7 @@ struct BackupTransferProgress: Sendable, Equatable {
 struct ImportCommitOutcome: Sendable {
     let importedWalkIDs: [UUID]
     let cancelled: Bool
+    var restoredHealthLinkCount = 0
 }
 
 struct ImportPreviewSummary: Identifiable, Sendable {
@@ -44,6 +45,7 @@ struct ImportPreviewSummary: Identifiable, Sendable {
     let envelope: DogWalkTransferEnvelope
     let newWalkCount: Int
     let duplicateWalkCount: Int
+    let recoverableHealthLinkIDs: Set<UUID>
     let archiveFormatVersion: Int
     let mediaEntryCount: Int
     let totalMediaBytes: UInt64
@@ -622,10 +624,12 @@ enum TransferImportExportService {
                 retainedAccess = nil
             }
 
-            let (newCount, dupCount) = autoreleasepool {
+            let (newCount, dupCount, recoverableIDs) = try autoreleasepool {
                 let ctx = ModelContext(container)
                 ctx.autosaveEnabled = false
-                return computeImportCounts(envelope: envelope, context: ctx)
+                let counts = computeImportCounts(envelope: envelope, context: ctx)
+                let ids = try missingHealthLinkIDs(in: envelope, context: ctx)
+                return (counts.newCount, counts.dupCount, ids)
             }
 
             return ImportPreviewSummary(
@@ -633,6 +637,7 @@ enum TransferImportExportService {
                 envelope: envelope,
                 newWalkCount: newCount,
                 duplicateWalkCount: dupCount,
+                recoverableHealthLinkIDs: recoverableIDs,
                 archiveFormatVersion: formatVersion,
                 mediaEntryCount: mediaCount,
                 totalMediaBytes: mediaBytes,
@@ -652,6 +657,7 @@ enum TransferImportExportService {
         restoreSettings: Bool,
         forceImportTimeOverlaps: Bool,
         container: ModelContainer,
+        restoreMissingHealthLinks: Bool = false,
         onProgress: @escaping @Sendable @MainActor (BackupTransferProgress) -> Void = { _ in }
     ) async throws -> ImportCommitOutcome {
         let outcome: ImportCommitOutcome = try await Task.detached(priority: .userInitiated) {
@@ -798,6 +804,11 @@ enum TransferImportExportService {
                 let base64List = walk.inlinePhotosBase64 ?? []
                 let expectedPhotos = !mediaPaths.isEmpty ? mediaPaths.count : base64List.count
 
+                // 预览中已存在的关联候选即使期间被删除，也不能作为新增记录恢复。
+                if preview.recoverableHealthLinkIDs.contains(walk.id) {
+                    doneSteps += 1 + expectedPhotos
+                    continue
+                }
                 if let dup = DeduplicationEngine.findDuplicate(for: walk, against: fingerprints, checkTimeOverlap: !envelope.isBackupArchive) {
                     switch dup {
                     case .exactID, .exactHealthKitID:
@@ -1011,8 +1022,24 @@ enum TransferImportExportService {
                 ))
             }
 
+            var restoredLinks = 0
+            if restoreMissingHealthLinks, !preview.recoverableHealthLinkIDs.isEmpty {
+                try Task.checkCancellation()
+                let ctx = ModelContext(container)
+                ctx.autosaveEnabled = false
+                let eligible = try missingHealthLinkIDs(in: envelope, context: ctx)
+                    .intersection(preview.recoverableHealthLinkIDs)
+                for walk in envelope.walks where eligible.contains(walk.id) {
+                    ctx.insert(LocalHealthLinkEntity(
+                        walkID: walk.id, hkWorkoutID: walk.hkWorkoutID, averageHeartRate: walk.averageHeartRate
+                    ))
+                }
+                try Task.checkCancellation()
+                if !eligible.isEmpty { try ctx.save() }
+                restoredLinks = eligible.count
+            }
             await onProgress(BackupTransferProgress(fraction: 1.0, stageText: "恢复完成"))
-            return ImportCommitOutcome(importedWalkIDs: importedWalkIDs, cancelled: false)
+            return ImportCommitOutcome(importedWalkIDs: importedWalkIDs, cancelled: false, restoredHealthLinkCount: restoredLinks)
         }.value
 
         if !outcome.cancelled, restoreSettings, let backupSettings = preview.envelope.settings {
@@ -1264,6 +1291,36 @@ enum TransferImportExportService {
     }
 
     // MARK: - 内部共享助手（去重指纹、HealthKit/CloudKit 隔离路由与单张流式媒体落盘）
+
+    /// iCloud 可能已先同步普通记录。仅从明确的全量备份补回整条缺失的本机关联。
+    /// 预览和提交都校验同一条件，不读媒体，不改已有值，也不推断时间重叠的记录。
+    private static func missingHealthLinkIDs(in envelope: DogWalkTransferEnvelope, context: ModelContext) throws -> Set<UUID> {
+        guard envelope.isFullBackup == true else { return [] }
+        let candidates = envelope.walks.filter {
+            ($0.source == .watch || $0.source == .phone) && ($0.hkWorkoutID != nil || $0.averageHeartRate != nil)
+        }
+        guard !candidates.isEmpty else { return [] }
+        let existing = try context.fetch(FetchDescriptor<WalkEntity>())
+        let ordinary = Dictionary(grouping: existing, by: \.id)
+        let links = try context.fetch(FetchDescriptor<LocalHealthLinkEntity>())
+        let local = try context.fetch(FetchDescriptor<LocalHealthWalkEntity>())
+        let occupied = Set(links.map(\.walkID) + local.map(\.id))
+        let usedWorkouts = Set(links.compactMap(\.hkWorkoutID) + local.compactMap(\.hkWorkoutID) + existing.compactMap(\.hkWorkoutID))
+        let idCounts = Dictionary(grouping: envelope.walks.map(\.id), by: { $0 })
+        let workoutCounts = Dictionary(grouping: envelope.walks.compactMap(\.hkWorkoutID), by: { $0 })
+        var result = Set<UUID>()
+        for walk in candidates {
+            guard idCounts[walk.id]?.count == 1, !occupied.contains(walk.id),
+                  let matches = ordinary[walk.id], matches.count == 1, let current = matches.first,
+                  current.source == walk.source, current.hkWorkoutID == nil, current.averageHeartRate == nil,
+                  Set(current.dogIDs) == Set(walk.dogIDs),
+                  abs(current.startDate.timeIntervalSince(walk.startDate)) < 1,
+                  abs(current.endDate.timeIntervalSince(walk.endDate)) < 1 else { continue }
+            if let id = walk.hkWorkoutID, usedWorkouts.contains(id) || workoutCounts[id]?.count != 1 { continue }
+            result.insert(walk.id)
+        }
+        return result
+    }
 
     private static func buildExistingWalkFingerprints(in context: ModelContext) -> [ExistingWalkFingerprint] {
         let existingWalks = (try? context.fetch(FetchDescriptor<WalkEntity>())) ?? []

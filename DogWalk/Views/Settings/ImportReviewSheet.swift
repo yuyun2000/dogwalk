@@ -15,6 +15,7 @@ struct ImportReviewSheet: View {
     @State private var selectedDogIDs: Set<UUID> = []
     @State private var selectedWalkerID: UUID?
     @State private var restoreSettings = true
+    @State private var restoreMissingHealthLinks = false
     @State private var forceImportOverlaps = false
     @State private var importError: String?
     @State private var importProgress: BackupTransferProgress?
@@ -78,6 +79,15 @@ struct ImportReviewSheet: View {
                     }
                     if !preview.envelope.socialItems.isEmpty {
                         LabeledContent("包含社会化清单", value: "\(preview.envelope.socialItems.count) 项")
+                    }
+                }
+
+                if !preview.recoverableHealthLinkIDs.isEmpty {
+                    Section {
+                        Toggle("补回 \(preview.recoverableHealthLinkIDs.count) 条记录的健康关联", isOn: $restoreMissingHealthLinks)
+                            .disabled(isImporting)
+                    } footer: {
+                        Text("这些遛狗记录已在本机。开启后会从备份补回缺失的平均心率或训练标识，可能包含你之前删除的信息。仅保存在本机，不覆盖现有关联。")
                     }
                 }
 
@@ -171,6 +181,7 @@ struct ImportReviewSheet: View {
         let overrideWalker = preview.isFullBackup ? nil : walkers.first { $0.id == selectedWalkerID }
         let overrideDogs: [UUID]? = (preview.isFullBackup || selectedDogIDs.isEmpty) ? nil : Array(selectedDogIDs)
         let shouldRestoreSettings = preview.isFullBackup && restoreSettings
+        let shouldRestoreLinks = !preview.recoverableHealthLinkIDs.isEmpty && restoreMissingHealthLinks
         let forceOverlaps = forceImportOverlaps
         let container = context.container
 
@@ -187,7 +198,8 @@ struct ImportReviewSheet: View {
                     overrideWalkerName: overrideWalker?.name,
                     restoreSettings: shouldRestoreSettings,
                     forceImportTimeOverlaps: forceOverlaps,
-                    container: container
+                    container: container,
+                    restoreMissingHealthLinks: shouldRestoreLinks
                 ) { progress in
                     self.importProgress = progress
                 }
@@ -197,8 +209,9 @@ struct ImportReviewSheet: View {
                         ? "已取消恢复"
                         : "已取消恢复（已完成 \(outcome.importedWalkIDs.count) 条，再次导入同文件将自动续传）"
                 } else {
+                    let linkSummary = shouldRestoreLinks ? "，补回 \(outcome.restoredHealthLinkCount) 条健康关联" : ""
                     session.statusBanner = preview.isFullBackup
-                        ? "已恢复这个备份，新增 \(outcome.importedWalkIDs.count) 条遛狗记录"
+                        ? "已恢复这个备份，新增 \(outcome.importedWalkIDs.count) 条遛狗记录\(linkSummary)"
                         : "已导入 \(outcome.importedWalkIDs.count) 条新遛狗记录"
                 }
                 dismiss()
