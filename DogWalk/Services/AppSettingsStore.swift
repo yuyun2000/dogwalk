@@ -52,6 +52,9 @@ final class AppSettingsStore {
         didSet { defaults.set(weatherTipEnabled, forKey: Keys.weatherTipEnabled) }
     }
 
+    var sportRecording: Bool {
+        didSet { defaults.set(sportRecording, forKey: Keys.sportRecording) }
+    }
     var autoEndGuardEnabled: Bool {
         didSet { defaults.set(autoEndGuardEnabled, forKey: Keys.autoEndGuardEnabled) }
     }
@@ -107,6 +110,23 @@ final class AppSettingsStore {
         didSet { persistPrivacySettings() }
     }
 
+    // StickS3 硬件项圈 BLE 配对与自动同步配置
+    var pairedCollarPeripheralID: String? {
+        didSet { persistOptionalString(pairedCollarPeripheralID, forKey: Keys.pairedCollarPeripheralID) }
+    }
+    var pairedCollarName: String {
+        didSet { defaults.set(pairedCollarName, forKey: Keys.pairedCollarName) }
+    }
+    var pairedCollarDogID: UUID? {
+        didSet { persistOptionalString(pairedCollarDogID?.uuidString, forKey: Keys.pairedCollarDogID) }
+    }
+    var collarAutoSyncEnabled: Bool {
+        didSet { defaults.set(collarAutoSyncEnabled, forKey: Keys.collarAutoSyncEnabled) }
+    }
+    var collarAutoStartWalkEnabled: Bool {
+        didSet { defaults.set(collarAutoStartWalkEnabled, forKey: Keys.collarAutoStartWalkEnabled) }
+    }
+
     private enum Keys {
         static let iCloudSyncEnabled = "settings.iCloudSyncEnabled"
         static let showFullHome = "walks.showFullHome"
@@ -117,6 +137,7 @@ final class AppSettingsStore {
         static let tripThresholdKm = "settings.tripThresholdKm"
         static let hkWriteMode = "settings.hkWriteMode"
         static let weatherTipEnabled = "settings.weatherTipEnabled"
+        static let sportRecording = "settings.sportRecording"
         static let autoEndGuardEnabled = "settings.autoEndGuardEnabled"
         static let uiLayout = "settings.uiLayout.v1"
         static let previousUILayout = "settings.previousUILayout.v1"
@@ -132,6 +153,11 @@ final class AppSettingsStore {
         static let agentFolderName = "settings.agentFolderName"
         static let agentLastSync = "settings.agentLastSync"
         static let agentPrivacy = "settings.agentPrivacy"
+        static let pairedCollarPeripheralID = "settings.collar.peripheralID"
+        static let pairedCollarName = "settings.collar.name"
+        static let pairedCollarDogID = "settings.collar.dogID"
+        static let collarAutoSyncEnabled = "settings.collar.autoSyncEnabled"
+        static let collarAutoStartWalkEnabled = "settings.collar.autoStartWalkEnabled"
     }
 
     init(defaults: UserDefaults? = nil) {
@@ -158,6 +184,7 @@ final class AppSettingsStore {
         self.tripDistanceThresholdKm = savedThreshold > 0 ? savedThreshold : 30.0
         self.hkWriteMode = store.string(forKey: Keys.hkWriteMode).flatMap(HealthKitWorkoutWriteMode.init(rawValue:)) ?? .otherProtectVO2
         self.weatherTipEnabled = store.object(forKey: Keys.weatherTipEnabled) as? Bool ?? true
+        self.sportRecording = store.bool(forKey: Keys.sportRecording)
         self.autoEndGuardEnabled = store.object(forKey: Keys.autoEndGuardEnabled) as? Bool ?? true
         if let layoutData = store.data(forKey: Keys.uiLayout),
            let decoded = try? DogWalkJSON.makeDecoder().decode(AgentUILayoutSpec.self, from: layoutData) {
@@ -191,6 +218,12 @@ final class AppSettingsStore {
         } else {
             self.agentPrivacy = AgentPrivacySettings()
         }
+
+        self.pairedCollarPeripheralID = store.string(forKey: Keys.pairedCollarPeripheralID)
+        self.pairedCollarName = store.string(forKey: Keys.pairedCollarName) ?? ""
+        self.pairedCollarDogID = store.string(forKey: Keys.pairedCollarDogID).flatMap(UUID.init(uuidString:))
+        self.collarAutoSyncEnabled = store.object(forKey: Keys.collarAutoSyncEnabled) as? Bool ?? true
+        self.collarAutoStartWalkEnabled = store.object(forKey: Keys.collarAutoStartWalkEnabled) as? Bool ?? true
     }
 
     var selectedDogID: UUID? {
@@ -341,8 +374,21 @@ final class AppSettingsStore {
         """
     }
 
+    func clearPairedCollar() {
+        pairedCollarPeripheralID = nil
+        pairedCollarName = ""
+    }
+
     private func persistOptionalDouble(_ value: Double?, forKey key: String) {
         if let value {
+            defaults.set(value, forKey: key)
+        } else {
+            defaults.removeObject(forKey: key)
+        }
+    }
+
+    private func persistOptionalString(_ value: String?, forKey key: String) {
+        if let value, !value.isEmpty {
             defaults.set(value, forKey: key)
         } else {
             defaults.removeObject(forKey: key)

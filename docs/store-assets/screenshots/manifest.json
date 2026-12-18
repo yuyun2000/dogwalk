@@ -1,7 +1,7 @@
 {
   "version": 1,
-  "generatedAt": "2026-12-14T09:12:13.162Z",
-  "count": 15,
+  "generatedAt": "2026-12-15T06:23:16.765Z",
+  "count": 17,
   "artwork": [
     {
       "device": "iphone-69",
@@ -13,7 +13,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "7fd78b7cf5804532a8025b2172629e79cf6e69e9ff01afa7b60e18b842aeef07"
+      "sha256": "06e6a9406d96baa87a77014d7afe9ff572140baa5b80c8220cbd15af31a88039"
     },
     {
       "device": "iphone-69",
@@ -25,7 +25,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "a7b5221128619ca805c4f5de19c68858a53a60c96baa4d5a8ff0535ce74f6a08"
+      "sha256": "6ffa05720437977de72425212a26f579b6410bf75cb7361a62087a2218bc18fb"
     },
     {
       "device": "iphone-69",
@@ -37,7 +37,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "9a36736ceeb062ab8c605e8cfccbc6158cb5328247f700686fc72dd49bc729c2"
+      "sha256": "0c613fddad83417f1c2f4bd65cadadd6d8b57315473527661669c68595fd1fcd"
     },
     {
       "device": "iphone-69",
@@ -49,7 +49,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "19bfab6688f33e97abe6b550b3e4be13d5a235dbe986c01294137c86b9322d92"
+      "sha256": "9c2bd36d603fdae287706209143a567d7bf20210adf8cb624062d5571a735be5"
     },
     {
       "device": "iphone-69",
@@ -61,7 +61,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "821958a129826211d11d3a12aa66dedafa1bef864bd95b7765874b9ae43cf7b3"
+      "sha256": "3126e16f04b66a15b38cdd4ae869d751da0c260bb78bcd542d0a17c1193e601a"
     },
     {
       "device": "iphone-69",
@@ -73,7 +73,19 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "9c8e216bee1ad266ba60a5fa82987d134928de3e11b4f9c83565af7649d645f4"
+      "sha256": "1982e488d7e266bb96ef9dbce957a8d89c22aa61af4dc9c7f24c5d5a3e409de5"
+    },
+    {
+      "device": "iphone-69",
+      "slide": "share-card",
+      "output": "docs/store-assets/screenshots/iphone-69/07_散步日记分享.png",
+      "pixels": [
+        1320,
+        2868
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "aceb817861fbecd45bfd10fb4790340922ab73a2a8edeec8a2db32d83052ae59"
     },
     {
       "device": "iphone-63",
@@ -85,7 +97,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "16506b4568a0d2cef0452aea107ccc5172889adea416d8ee8f66597657f38bd7"
+      "sha256": "5679e0c9cbce8901f8828722575951d9445bb4d56b9b4e949deb72756c860da1"
     },
     {
       "device": "iphone-63",
@@ -97,7 +109,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "8df00a385314cff65ae1528c19558f8f7ac48e09c326c1b9a4832504696643bd"
+      "sha256": "78194a088f74ad6fae41e666fc477914c07a6a13c7aa4d291f83115c754c97fc"
     },
     {
       "device": "iphone-63",
@@ -109,7 +121,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "de18efeade752faf2308c8a058d261d5481be9efee7b1959f37af251b00807e8"
+      "sha256": "756755c50b46a6a64a499fdd2481e5f327e2c651278959c6a90ce78031b2c95e"
     },
     {
       "device": "iphone-63",
@@ -121,7 +133,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "3376f2fbdfc87fbc1b2c93a646b7079ccda97edabd97a0d0016f8929cfb5be5a"
+      "sha256": "0388a3b6c19b7f39fff39184773d8f1912211c72b4ae9b2f60abdd07c5febe0a"
     },
     {
       "device": "iphone-63",
@@ -133,7 +145,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "ffb2dfb300c23420b616f070e41d2f666ce9a9c21d0299595e50443d7e874ae5"
+      "sha256": "ef6afd3676d5e2e36cff25dda32e1e39b640f60192f7bfd3b90c9b51f4d87f4a"
     },
     {
       "device": "iphone-63",
@@ -145,7 +157,19 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "f6c5ed46719300c9923b6771cf5d725547f319aa5c7b9b1eaa922f001855a2bb"
+      "sha256": "9aaa9a8f5295795c3243370cf9b5652a51a3a7b7b58ba9c14ec210788ffdd127"
+    },
+    {
+      "device": "iphone-63",
+      "slide": "share-card",
+      "output": "docs/store-assets/screenshots/iphone-63/07_散步日记分享.png",
+      "pixels": [
+        1206,
+        2622
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "9c924705fb6478b86c05d25c1ecc20a4863008e7dba634b132ed9fe4dfcbc18b"
     },
     {
       "device": "apple-watch",
@@ -157,7 +181,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "262d6a50f81d882c1f32841f44abb5a31d728183eeb3d96ad8753ba848e301b0"
+      "sha256": "0aad79bf454a00d29f9aa1adc9bef7e1df8c3452f3b16b2309ea572d5897fe12"
     },
     {
       "device": "apple-watch",
@@ -169,7 +193,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "5731bcf59faf0028c4073f9d79b4fb422c08b90ab5ce956004500fbdc070045f"
+      "sha256": "b40d1a48dd9748f83cdf813c0e3f9853581245ef810435b108293850f0720f83"
     },
     {
       "device": "apple-watch",
@@ -181,7 +205,7 @@
       ],
       "channels": 3,
       "hasAlpha": false,
-      "sha256": "076e50403f4e343c8c48b5c944fd30b2e0e2d8f118a865682099d12c3ce5ba04"
+      "sha256": "48c53e076cb2516b19ae64557b880719abe4cf566c63d9f07fab5c3094ee8b53"
     }
   ]
 }

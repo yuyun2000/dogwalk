@@ -38,6 +38,16 @@ final class HealthKitManager {
         ]
     }
 
+    func wakeWatchForSport(mode: HealthKitWorkoutWriteMode) {
+        guard mode != .localOnly, isAvailable,
+              store.authorizationStatus(for: .workoutType()) == .sharingAuthorized else { return }
+        let configuration = HKWorkoutConfiguration()
+        configuration.activityType = mode == .outdoorWalking ? .walking : .other
+        configuration.locationType = .outdoor
+        // A failed launch leaves the ongoing phone recording untouched.
+        Task { try? await store.startWatchApp(toHandle: configuration) }
+    }
+
     func requestAuthorization() async -> Bool {
         guard isAvailable else {
             lastError = "当前设备不支持 Apple 健康（HealthKit）。"

@@ -31,6 +31,8 @@ public enum PrivacyRedactor {
     ) -> WalkRecordDTO {
         var copy = walk
         // 精确位置授权只适用于地点和路线。健康数据、训练标识及照片仅留在原记录中。
+        copy.stepCount = nil
+        copy.estimatedDistance = nil
         copy.averageHeartRate = nil
         copy.hkWorkoutID = nil
         copy.photoAssetIDs = nil
@@ -49,6 +51,7 @@ public enum PrivacyRedactor {
         case .exact:
             if !settings.includeRoutes {
                 copy.points = []
+                copy.dogPoints = nil
                 copy.bounds = nil
             }
             return copy
@@ -65,6 +68,7 @@ public enum PrivacyRedactor {
                 copy.placeName = nil
             }
             copy.points = []
+            copy.dogPoints = nil
             copy.bounds = nil
             copy.events = copy.events.map { event in
                 var e = event
@@ -78,6 +82,7 @@ public enum PrivacyRedactor {
             guard let home = settings.homeCenter, home.isValid, settings.homeRadiusMeters > 0 else {
                 // 理论上已被 effectiveMode 拦截，此处双保险 fail-closed
                 copy.points = []
+                copy.dogPoints = nil
                 copy.bounds = nil
                 copy.placeName = nil
                 copy.events = copy.events.map { var e = $0; e.latitude = nil; e.longitude = nil; return e }
@@ -93,9 +98,17 @@ public enum PrivacyRedactor {
                     let coord = GeoCoordinate(latitude: point.latitude, longitude: point.longitude)
                     return GeoMath.distanceMeters(from: home, to: coord) > effectiveRadius
                 }
-                copy.bounds = GeoMath.bounds(for: copy.points)
+                if let dogPts = copy.dogPoints {
+                    copy.dogPoints = dogPts.filter { point in
+                        let coord = GeoCoordinate(latitude: point.latitude, longitude: point.longitude)
+                        return GeoMath.distanceMeters(from: home, to: coord) > effectiveRadius
+                    }
+                }
+                let combined = copy.points + (copy.dogPoints ?? [])
+                copy.bounds = GeoMath.bounds(for: combined)
             } else {
                 copy.points = []
+                copy.dogPoints = nil
                 copy.bounds = nil
             }
             copy.events = copy.events.map { event in
@@ -160,6 +173,12 @@ public enum PrivacyRedactor {
     private static func isWalkNearHome(_ walk: WalkRecordDTO, home: GeoCoordinate, radiusMeters: Double) -> Bool {
         if let first = walk.points.first {
             let coord = GeoCoordinate(latitude: first.latitude, longitude: first.longitude)
+            if GeoMath.distanceMeters(from: home, to: coord) <= radiusMeters {
+                return true
+            }
+        }
+        if let firstDog = walk.dogPoints?.first {
+            let coord = GeoCoordinate(latitude: firstDog.latitude, longitude: firstDog.longitude)
             if GeoMath.distanceMeters(from: home, to: coord) <= radiusMeters {
                 return true
             }

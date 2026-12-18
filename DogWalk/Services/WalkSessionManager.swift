@@ -19,9 +19,14 @@ private struct PhoneActiveCheckpoint: Codable, Sendable {
     let puppyCapMinutes: Int?
     let accumulatedActiveSeconds: TimeInterval
     let distanceMeters: Double
+    var stepCount: Int?
+    var estimatedDistance: Bool?
     let points: [RoutePoint]
     let events: [WalkEventDTO]
     var savedAt: Date?
+    var collarSID: UInt32?
+    var collarDevice: String?
+    var sportRecording: Bool?
     var finishRequested: Bool?
     var note: String?
 }
@@ -40,11 +45,20 @@ final class WalkSessionManager: NSObject {
     var activeStartDate: Date?
     var activeElapsedSeconds: Int = 0
     var activeDistanceMeters: Double = 0
+    var stepCount: Int?
+    var estimatedDistance = false
+    private let meter = WalkingMeter()
+    private var finishingPhone = false
+    private var remoteGate = RemoteActionGate()
+    var motionDenied: Bool { activeSource == .phone && meter.denied }
     var activeSource: WalkSource = .phone
     var activeDogIDs: [UUID] = []
     var activeDogName: String = "狗狗"
     var activePuppyCapMinutes: Int?
     var activePoints: [RoutePoint] = []
+    var activeDogPoints: [RoutePoint] = []
+    var activeDogDistanceMeters: Double = 0
+    var activeCollarSessionID: UInt32?
     var activeEvents: [WalkEventDTO] = []
     var activeAverageHeartRate: Double?
     var hasTriggeredPuppyCapAlert = false
@@ -75,6 +89,8 @@ final class WalkSessionManager: NSObject {
     private var lastClosedWatchID: UUID?
     private var lastSentCommandTime: TimeInterval = 0
 
+    private var sportRecording = false
+    private var sportRoute = SportRoute()
     private let locationManager = CLLocationManager()
     private var timerTask: Task<Void, Never>?
     private var accumulatedActiveSeconds: TimeInterval = 0
@@ -228,6 +244,9 @@ final class WalkSessionManager: NSObject {
             return
         }
         recordingNotice = nil
+        sportRecording = AppSettingsStore.shared.sportRecording
+        sportRoute = SportRoute()
+        locationManager.distanceFilter = sportRecording ? kCLDistanceFilterNone : 4
         if locationManager.authorizationStatus == .notDetermined { requestLocationPermission() }
         enablePhoneLocationUpdatesIfAuthorized()
 
@@ -240,10 +259,24 @@ final class WalkSessionManager: NSObject {
         activeElapsedSeconds = 0
         activeDistanceMeters = 0
         activeSource = .phone
+        remoteGate = RemoteActionGate()
+        meter.reset()
+        stepCount = nil
+        estimatedDistance = false
+        meter.onChange = { [weak self] reading in
+            guard let self, self.activeWalkID == walkID else { return }
+            self.activeDistanceMeters = reading.distance
+            self.stepCount = reading.steps
+            self.estimatedDistance = reading.estimated
+        }
+        meter.resume(at: now)
         activeDogIDs = owner.map { [$0.id] } ?? dogIDs
         activeDogName = owner?.name ?? dogName
         activePuppyCapMinutes = puppyCapMinutes
         activePoints = []
+        activeDogPoints = []
+        activeDogDistanceMeters = 0
+        activeCollarSessionID = nil
         activeEvents = []
         activeAverageHeartRate = nil
         hasTriggeredPuppyCapAlert = false
@@ -265,6 +298,9 @@ final class WalkSessionManager: NSObject {
             appendLocation(initial, startDate: now)
         }
 
+        engageCollarIfNeeded(walkID: walkID)
+
+        setWatchAssistance(true)
         startTickTimer()
         startLiveActivity()
         saveCheckpoint()
@@ -285,7 +321,7 @@ final class WalkSessionManager: NSObject {
     }
 
     func togglePause() {
-        guard isRecording else { return }
+        guard !finishingPhone, isRecording else { return }
         if activeSource == .watch {
             let stamp = max(Date.now.timeIntervalSince1970, lastSentCommandTime + 0.001)
             lastSentCommandTime = stamp
@@ -320,6 +356,9 @@ final class WalkSessionManager: NSObject {
                 locationManager.stopUpdatingLocation()
             }
         }
+        if isPaused { meter.pause(at: now) } else { meter.resume(at: now) }
+        activeElapsedSeconds = Int(accumulatedActiveSeconds.rounded())
+        setWatchAssistance(!isPaused)
         saveCheckpoint()
         updateLiveActivity(force: true)
         haptic(.light)
@@ -345,6 +384,9 @@ final class WalkSessionManager: NSObject {
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.showsBackgroundLocationIndicator = false
 
+        guard !finishingPhone else { return nil }
+        finishingPhone = true
+        defer { finishingPhone = false }
         let endDate = Date()
         if !isPaused, let resume = segmentResumeDate {
             accumulatedActiveSeconds += endDate.timeIntervalSince(resume)
@@ -352,7 +394,20 @@ final class WalkSessionManager: NSObject {
             pauseIntervals.append(DateInterval(start: pauseStart, end: endDate))
         }
         let finalSeconds = max(1, Int(accumulatedActiveSeconds.rounded()))
-        let thinnedPoints = GeoMath.thin(points: activePoints)
+        segmentResumeDate = nil
+        isPaused = true
+        pauseStartDate = endDate
+        activeElapsedSeconds = finalSeconds
+        saveCheckpoint(finishRequested: true, note: note)
+        await meter.finish(at: endDate)
+        let thinnedPoints = phoneRoute(start: startDate)
+        let rawDogPoints = activeCollarSessionID == nil ? [] : activeDogPoints
+        let thinnedDogPoints = GeoMath.thin(points: rawDogPoints, minDistanceMeters: 2.0, minIntervalSeconds: 1.0)
+        let dogDistanceSnapshot: Double? = {
+            let dist = activeCollarSessionID == nil ? 0 : activeDogDistanceMeters
+            return dist > 0 ? dist : nil
+        }()
+        let collarSessionSnapshot = activeCollarSessionID
         // Recomputing from the flattened points would count motion during pauses.
         let finalDistance = activeDistanceMeters
         let eventsSnapshot = activeEvents
@@ -360,11 +415,6 @@ final class WalkSessionManager: NSObject {
         let hrSnapshot = activeAverageHeartRate
         let pausesSnapshot = pauseIntervals
 
-        // Freeze the clock and keep a retryable draft until the store accepts the walk.
-        segmentResumeDate = nil
-        isPaused = true
-        pauseStartDate = endDate
-        activeElapsedSeconds = finalSeconds
         saveCheckpoint(finishRequested: true, note: note)
         let context = modelContext ?? DogWalkModelContainer.shared.mainContext
         let defaultWalker = fetchDefaultWalker(context: context)
@@ -384,14 +434,24 @@ final class WalkSessionManager: NSObject {
             cityName: nil,
             note: note,
             points: thinnedPoints,
+            dogPoints: thinnedDogPoints.isEmpty ? nil : thinnedDogPoints,
+            dogDistanceMeters: dogDistanceSnapshot,
+            dogActivity: nil,
+            collarSessionID: nil,
             updatedAt: .now
         )
-        guard storeWalk(entity, events: eventsSnapshot, localHeartRate: hrSnapshot, in: context) != nil else {
+        guard storeWalk(entity, events: eventsSnapshot, localHeartRate: hrSnapshot,
+                        steps: stepCount, estimated: estimatedDistance, in: context) != nil else {
             recordingNotice = "保存失败，已暂停。请检查剩余空间，再点「结束保存」。"
             statusBanner = recordingNotice
+            setWatchAssistance(false)
             startTickTimer()
             updateLiveActivity(force: true)
             return nil
+        }
+        setWatchAssistance(false, ended: true)
+        if collarSessionSnapshot != nil {
+            CollarBLEManager.shared.stopCollarWalkAndSync(walkID: walkID)
         }
         clearCheckpoint()
         resetActiveState()
@@ -461,6 +521,7 @@ final class WalkSessionManager: NSObject {
         events eventsSnapshot: [WalkEventDTO],
         localHeartRate: Double? = nil,
         localHKWorkoutID: UUID? = nil,
+        steps: Int?, estimated: Bool?,
         in parent: ModelContext
     ) -> ModelContext? {
         let context = ModelContext(parent.container)
@@ -474,6 +535,7 @@ final class WalkSessionManager: NSObject {
             walkID: walkID,
             hkWorkoutID: localHKWorkoutID,
             averageHeartRate: localHeartRate,
+            stepCount: steps, estimatedDistance: estimated,
             in: context
         )
 
@@ -510,6 +572,7 @@ final class WalkSessionManager: NSObject {
     }
 
     func discardActiveWalk() async {
+        guard isRecording, !finishingPhone else { return }
         if activeSource == .watch {
             sendCommandToWatch(MirrorWalkLivePayload(kind: .phoneCommand, walkID: confirmedWatchID, command: .discardWalk))
             recordingNotice = "等待手表确认放弃。若未响应，请在手表操作。"
@@ -520,6 +583,8 @@ final class WalkSessionManager: NSObject {
         locationManager.stopUpdatingLocation()
         locationManager.allowsBackgroundLocationUpdates = false
         locationManager.showsBackgroundLocationIndicator = false
+        setWatchAssistance(false, ended: true)
+        CollarBLEManager.shared.cancelCollarWalk()
         clearCheckpoint()
         resetActiveState()
         await endLiveActivity()
@@ -538,6 +603,7 @@ final class WalkSessionManager: NSObject {
         note: String? = nil,
         firstDogName: String = ""
     ) -> WalkEventDTO? {
+        guard !finishingPhone else { return nil }
         if isRecording, activeSource == .watch, !canSendWatchCommand {
             recordingNotice = "手表暂时无法连接，这次没记上。请在手表上记录。"
             statusBanner = recordingNotice
@@ -565,6 +631,7 @@ final class WalkSessionManager: NSObject {
 
         if isRecording {
             activeEvents.append(event)
+            if activeSource == .phone { sendWatchLease(force: true) }
             saveCheckpoint()
             updateLiveActivity(force: true)
             if activeSource == .watch {
@@ -782,9 +849,13 @@ final class WalkSessionManager: NSObject {
             puppyCapMinutes: activePuppyCapMinutes,
             accumulatedActiveSeconds: acc,
             distanceMeters: activeDistanceMeters,
+            stepCount: stepCount, estimatedDistance: estimatedDistance,
             points: activePoints,
             events: activeEvents,
             savedAt: .now,
+            collarSID: activeCollarSessionID,
+            collarDevice: AppSettingsStore.shared.pairedCollarPeripheralID,
+            sportRecording: sportRecording,
             finishRequested: finishRequested,
             note: note
         )
@@ -804,7 +875,13 @@ final class WalkSessionManager: NSObject {
         guard !isRecording, let cp = WalkCheckpoint.load(PhoneActiveCheckpoint.self, at: checkpointURL, onInvalid: {
             statusBanner = "上次草稿无法读取，已单独保留。可以开始新的散步。"
         }) else { return }
+        func finishCollar(discard: Bool = false) {
+            guard let sid = cp.collarSID, let device = cp.collarDevice,
+                  device == AppSettingsStore.shared.pairedCollarPeripheralID else { return }
+            CollarBLEManager.shared.queueStop(sid, walkID: cp.walkID, discard: discard)
+        }
         guard cp.finishRequested == true || cp.accumulatedActiveSeconds >= 30 || !cp.events.isEmpty || cp.points.count >= 2 else {
+            finishCollar(discard: true)
             clearCheckpoint()
             return
         }
@@ -812,11 +889,12 @@ final class WalkSessionManager: NSObject {
         let recoveredID = cp.walkID
         guard let existingWalks = try? context.fetch(FetchDescriptor<WalkEntity>()) else { return }
         if existingWalks.contains(where: { $0.id == recoveredID }) {
+            finishCollar()
             clearCheckpoint()
             return
         }
         let defaultWalker = fetchDefaultWalker(context: context)
-        let thinned = GeoMath.thin(points: cp.points)
+        let thinned = cp.sportRecording == true ? cp.points : GeoMath.thin(points: cp.points)
         let entity = WalkEntity(
             id: cp.walkID,
             startDate: cp.startDate,
@@ -831,10 +909,11 @@ final class WalkSessionManager: NSObject {
             points: thinned,
             updatedAt: .now
         )
-        guard storeWalk(entity, events: cp.events, in: context) != nil else {
+        guard storeWalk(entity, events: cp.events, steps: cp.stepCount, estimated: cp.estimatedDistance, in: context) != nil else {
             statusBanner = "恢复保存失败，已保留上次散步草稿。"
             return
         }
+        finishCollar()
         clearCheckpoint()
         afterDataChanged(context: context)
         pendingRecoveredWalkCount += 1
@@ -859,9 +938,11 @@ final class WalkSessionManager: NSObject {
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(1))
                 guard !Task.isCancelled, let self, self.isRecording else { break }
+                if self.isPaused { self.sendWatchLease() }
                 if !self.isPaused, let resume = self.segmentResumeDate {
                     let now = Date()
                     self.activeElapsedSeconds = Int((self.accumulatedActiveSeconds + now.timeIntervalSince(resume)).rounded())
+                    self.sendWatchLease()
                     self.checkPuppyCapAlertIfNeeded()
                     if self.lastAutoEndCheckDate == nil || now.timeIntervalSince(self.lastAutoEndCheckDate!) >= 60 {
                         self.lastAutoEndCheckDate = now
@@ -932,26 +1013,71 @@ final class WalkSessionManager: NSObject {
             horizontalAccuracy: location.horizontalAccuracy,
             altitude: location.verticalAccuracy >= 0 ? location.altitude : nil
         )
-        if let prev = activePoints.last {
+        var delta = 0.0
+        if sportRecording {
+            guard let meters = sportRoute.accept(newPoint, after: activePoints.last,
+                resumedAt: pauseIntervals.last?.end.timeIntervalSince(startDate), speed: location.speed) else { return }
+            delta = meters
+            activePoints.append(newPoint)
+        } else if let prev = activePoints.last {
             let resumed = pauseIntervals.last?.end.timeIntervalSince(startDate)
             switch GeoMath.evaluateLiveStep(from: prev, to: newPoint, resumedAtOffset: resumed) {
             case .acceptAndAddDistance(let seg):
-                activeDistanceMeters += seg
+                delta = seg
                 activePoints.append(newPoint)
             case .acceptAsReanchor:
                 activePoints.append(newPoint)
             case .reject:
-                break
+                return
             }
         } else {
             activePoints.append(newPoint)
         }
+        meter.fix(at: max(startDate, location.timestamp), meters: delta, accuracy: location.horizontalAccuracy)
         if activePoints.count % 10 == 0 {
             saveCheckpoint()
         }
     }
 
+    private func engageCollarIfNeeded(walkID: UUID) {
+        let collar = CollarBLEManager.shared
+        guard activeCollarSessionID == nil, isRecording, !isPaused, activeWalkID == walkID,
+              !activeDogIDs.isEmpty, collar.shouldAutoEngageForWalk(dogIDs: activeDogIDs) else { return }
+        let sid = WatchCollarLink.sessionID(walkID)
+        if activeSource == .watch {
+            collar.rememberWatchWalk(walkID, device: AppSettingsStore.shared.pairedCollarPeripheralID)
+        }
+        activeCollarSessionID = sid
+        let coordinate = (latestLocation ?? locationManager.location).map {
+            GeoCoordinate(latitude: $0.coordinate.latitude, longitude: $0.coordinate.longitude)
+        }
+        collar.startCollarWalk(sessionID: sid, walkID: walkID, approxCoordinate: coordinate)
+    }
+
+    private func endWatchCollar(discard: Bool = false) {
+        guard activeSource == .watch, let id = confirmedWatchID, activeCollarSessionID != nil else { return }
+        CollarBLEManager.shared.stopCollarWalkAndSync(walkID: id, discard: discard)
+        activeCollarSessionID = nil
+        activeDogPoints = []
+        activeDogDistanceMeters = 0
+    }
+
+    func ingestLiveCollarUpdate(points: [RoutePoint], distanceMeters: Double) {
+        guard isRecording else { return }
+        activeDogPoints = points
+        activeDogDistanceMeters = distanceMeters
+    }
+
     private func resetActiveState() {
+        endWatchCollar()
+        meter.reset()
+        stepCount = nil
+        estimatedDistance = false
+        watchBuffer = []
+        watchSegment = nil
+        bufferFamily = .unknown
+        stopAssisting()
+        locationManager.distanceFilter = 4
         if let confirmedWatchID { lastClosedWatchID = confirmedWatchID }
         confirmedWatchID = nil
         recordingNotice = nil
@@ -966,6 +1092,9 @@ final class WalkSessionManager: NSObject {
         activeDogName = "狗狗"
         activePuppyCapMinutes = nil
         activePoints = []
+        activeDogPoints = []
+        activeDogDistanceMeters = 0
+        activeCollarSessionID = nil
         activeEvents = []
         activeAverageHeartRate = nil
         hasTriggeredPuppyCapAlert = false
@@ -1120,15 +1249,214 @@ final class WalkSessionManager: NSObject {
         }
     }
 
+    // iPhone owns this walk. A live lease is renewed every five seconds. Never
+    // queue a start command or allow a late reply to start a second workout.
+    private(set) var watchFamily = WatchFamily.unknown
+    private var watchBuffer: [RoutePoint] = []
+    private var watchSegment: SportLease?
+    private var bufferFamily = WatchFamily.unknown
+    private var didRequestLaunch = false
+    private var lastLeaseSent = Date.distantPast
+
+    private func setWatchAssistance(_ running: Bool, ended: Bool = false) {
+        guard activeSource == .phone, let id = activeWalkID, let start = activeStartDate else { return }
+        watchSegment = SportLease(id: id, start: start, running: running)
+        didRequestLaunch = false
+        sendWatchLease(force: true, ended: ended)
+    }
+
+    private func sendWatchLease(force: Bool = false, ended: Bool = false,
+                                acknowledgement: UUID? = nil, feedback: String? = nil) {
+        guard let segment = watchSegment, segment.id == activeWalkID, activeSource == .phone,
+              WCSession.isSupported(), WCSession.default.activationState == .activated,
+              isWatchPaired, isWatchAppInstalled else { return }
+        if !force && Date.now.timeIntervalSince(lastLeaseSent) < 5 { return }
+        lastLeaseSent = .now
+        if WCSession.default.isReachable {
+            var lease = SportLease(id: segment.id, start: segment.start, running: segment.running && sportRecording)
+            var state = MirrorWalkLivePayload(
+                kind: .watchState, walkID: segment.id, state: ended ? "ended" : (isPaused ? "paused" : "recording"),
+                elapsedSeconds: activeElapsedSeconds, distanceMeters: activeDistanceMeters,
+                dogID: activeDogIDs.first, dogName: activeDogName, puppyCapMinutes: activePuppyCapMinutes,
+                events: activeEvents.map(\.forCompanion))
+            state.stepCount = stepCount
+            state.estimatedDistance = estimatedDistance
+            state.sportRecording = sportRecording
+            lease.phoneState = state
+            lease.acknowledgement = acknowledgement
+            lease.feedback = feedback
+            if let data = try? JSONEncoder().encode(lease) {
+                WCSession.default.sendMessage(["sportLease": data], replyHandler: nil, errorHandler: nil)
+            }
+        } else if sportRecording, segment.running, !didRequestLaunch, Date.now.timeIntervalSince(segment.issued) < 12 {
+            didRequestLaunch = true
+            HealthKitManager.shared.wakeWatchForSport(mode: AppSettingsStore.shared.hkWriteMode)
+        }
+    }
+
+    private func applyWatchAction(_ action: WatchRemoteAction) async {
+        guard isRecording, activeSource == .phone, !finishingPhone, let id = activeWalkID,
+              remoteGate.accept(action, walkID: id) else { return }
+        let feedback: String
+        switch action.command {
+        case .togglePause:
+            if action.pauseRequested != isPaused { togglePause() }
+            feedback = isPaused ? "已暂停" : "已继续"
+        case .logEvent:
+            guard let event = action.event,
+                  logQuickEvent(type: event.type, stoolScore: event.stoolScore,
+                                socialItemID: event.socialItemID, reaction: event.reaction, note: event.note) != nil else { return }
+            feedback = "已记：" + event.type.displayName
+        case .endWalk:
+            if await finishWalk() != nil { return }
+            feedback = "保存失败，请在手机重试"
+        case .discardWalk:
+            return // A phone-owned walk may only be discarded on the phone.
+        }
+        guard activeWalkID == id else { return }
+        sendWatchLease(force: true, acknowledgement: action.id, feedback: feedback)
+    }
+
+    private func receiveWatchBatch(_ batch: SportFixBatch) {
+        guard isRecording, !isPaused, activeSource == .phone, sportRecording,
+              let segment = watchSegment, segment.id == activeWalkID, batch.id == segment.id else { return }
+        watchFamily = batch.family
+        bufferFamily = batch.family
+        batch.append(to: &watchBuffer, lease: segment)
+    }
+
+    private func phoneRoute(start: Date) -> [RoutePoint] {
+        guard sportRecording else { return GeoMath.thin(points: activePoints) }
+        let boundaries = pauseIntervals.flatMap { [$0.start.timeIntervalSince(start), $0.end.timeIntervalSince(start)] }
+        return SportRoute.fused(watch: watchBuffer, phone: activePoints, breaks: boundaries,
+                                family: bufferFamily, watchOwnsWalk: false)
+    }
+
+    private struct WatchAssist {
+        var family = WatchFamily.unknown
+        var watchBreaks: [Double] = []
+        let id: UUID
+        let start: Date
+        var points: [RoutePoint] = []
+        var breaks: [Double] = []
+        var sampler = SportRoute()
+        var lastSignal: Date
+        var runningSince: Date?
+    }
+    var recordingSourceTitle: String {
+        if activeSource == .phone {
+            if !isPaused, let segment = watchSegment, let last = watchBuffer.last,
+               segment.start.addingTimeInterval(last.timestampOffsetSeconds) >= segment.issued,
+               abs(segment.start.addingTimeInterval(last.timestampOffsetSeconds).timeIntervalSinceNow) <= 12 {
+                return "手机 + 手表辅助"
+            }
+            return sportRecording ? "iPhone · 运动模式" : "iPhone 记录"
+        }
+        guard let assist, assist.id == confirmedWatchID, assist.runningSince != nil else { return "Apple Watch 联动" }
+        guard let last = assist.points.last,
+              abs(assist.start.addingTimeInterval(last.timestampOffsetSeconds).timeIntervalSinceNow) <= 10 else {
+            return "手表 · 手机定位中"
+        }
+        return "手表 + 手机辅助"
+    }
+
+    private var assist: WatchAssist?
+    private var assistTimeout: Task<Void, Never>?
+    private var assistExpiry: Task<Void, Never>?
+
+    private func stopAssisting() {
+        assistTimeout?.cancel()
+        guard assist?.runningSince != nil, let start = assist?.start else { return }
+        let pausedAt = max(0, Date.now.timeIntervalSince(start))
+        assist?.runningSince = nil
+        assist?.breaks.append(pausedAt)
+        locationManager.stopUpdatingLocation()
+        locationManager.allowsBackgroundLocationUpdates = false
+        locationManager.showsBackgroundLocationIndicator = false
+        locationManager.distanceFilter = 4
+        // The final file may follow the live end message. Keep the buffer only in RAM.
+        assistExpiry?.cancel()
+        assistExpiry = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(900))
+            guard !Task.isCancelled, self?.assist?.runningSince == nil else { return }
+            self?.assist = nil
+        }
+    }
+
+    private func updateAssist(_ payload: MirrorWalkLivePayload) {
+        guard payload.sportRecording == true, AppSettingsStore.shared.sportRecording,
+              let id = payload.walkID, id == confirmedWatchID,
+              let start = payload.sportStartEpoch.map(Date.init(timeIntervalSince1970:)) ?? payload.startDate,
+              let sent = payload.sportSignalEpoch.map(Date.init(timeIntervalSince1970:)) ?? payload.sentAt, abs(sent.timeIntervalSinceNow) < 12,
+              locationManager.authorizationStatus == .authorizedAlways ||
+              locationManager.authorizationStatus == .authorizedWhenInUse else {
+            stopAssisting()
+            return
+        }
+        if assist?.id != id {
+            stopAssisting()
+            assist = WatchAssist(id: id, start: start, lastSignal: sent)
+        }
+        guard let signal = assist?.lastSignal, sent >= signal else { return }
+        assist?.lastSignal = sent
+        if let family = payload.watchFamily.flatMap(WatchFamily.init(rawValue:)) {
+            watchFamily = family
+            assist?.family = family
+        }
+        if let breaks = payload.sportBreaks { assist?.watchBreaks = breaks }
+        guard !isPaused else { stopAssisting(); return }
+        if assist?.runningSince == nil {
+            assistExpiry?.cancel()
+            let now = Date()
+            assist?.breaks.append(max(0, now.timeIntervalSince(start)))
+            assist?.runningSince = now
+            assist?.sampler = SportRoute()
+            locationManager.distanceFilter = kCLDistanceFilterNone
+            enablePhoneLocationUpdatesIfAuthorized()
+        }
+        assistTimeout?.cancel()
+        assistTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(20))
+            guard !Task.isCancelled else { return }
+            self?.stopAssisting()
+        }
+    }
+
+    private func appendAssist(_ locations: [CLLocation]) {
+        guard let since = assist?.runningSince, let start = assist?.start,
+              assist?.id == confirmedWatchID, let lastSignal = assist?.lastSignal else { return }
+        guard abs(lastSignal.timeIntervalSinceNow) < 20 else { stopAssisting(); return }
+        for loc in locations where loc.timestamp >= since && abs(loc.timestamp.timeIntervalSinceNow) <= 15 {
+            let point = RoutePoint(timestampOffsetSeconds: loc.timestamp.timeIntervalSince(start),
+                                   latitude: loc.coordinate.latitude, longitude: loc.coordinate.longitude,
+                                   horizontalAccuracy: loc.horizontalAccuracy)
+            let previous = assist?.points.last
+            if assist?.sampler.accept(point, after: previous, resumedAt: since.timeIntervalSince(start),
+                                      speed: loc.speed) != nil {
+                assist?.points.append(point)
+            }
+        }
+    }
+
     private func applyWatchLivePayload(_ payload: MirrorWalkLivePayload) async {
         guard payload.kind == .watchState else { return }
+        // HealthKit can end before the watch's explicit save/discard signal.
+        if payload.state == "ended", payload.discarded == true, let id = payload.walkID {
+            CollarBLEManager.shared.markWatchDiscarded(walkID: id)
+        }
+        if payload.state == "ended", let id = payload.walkID {
+            CollarBLEManager.shared.finishWatchWalk(id, device: payload.watchCollarDevice, discard: payload.discarded == true)
+        }
         // 防止正在进行手机独立模式遛狗时被远端消息劫持
         if isRecording && activeSource == .phone { return }
 
         if let wid = payload.walkID {
             if wid == lastClosedWatchID { return }
+            if payload.state != "ended", let sent = payload.sportSignalEpoch.map(Date.init(timeIntervalSince1970:)) ?? payload.sentAt,
+               assist?.id == wid, let previous = assist?.lastSignal, sent < previous { return }
             if let confirmedWatchID, confirmedWatchID != wid {
                 guard payload.state != "ended", let started = payload.startDate, started > (activeStartDate ?? .distantPast) else { return }
+                endWatchCollar()
                 activeEvents = []
                 await endLiveActivity()
             }
@@ -1146,6 +1474,8 @@ final class WalkSessionManager: NSObject {
             if let cap = payload.puppyCapMinutes { activePuppyCapMinutes = cap > 0 ? cap : nil }
             if let elapsed = payload.elapsedSeconds { activeElapsedSeconds = elapsed }
             if let dist = payload.distanceMeters { activeDistanceMeters = dist }
+            stepCount = payload.stepCount
+            estimatedDistance = payload.estimatedDistance == true
             if let remoteEvents = payload.events {
                 // 按 event.id 合并保留两端打点，不丢失手机侧尚未传到手表的新点
                 let remoteIDs = Set(remoteEvents.map(\.id))
@@ -1162,6 +1492,18 @@ final class WalkSessionManager: NSObject {
                 activeStartDate = Date().addingTimeInterval(TimeInterval(-activeElapsedSeconds))
             }
             if activeWalkID == nil { activeWalkID = UUID() }
+            // Neither a provisional HK mirror nor a delayed callback may start hardware.
+            if let id = payload.walkID, let dog = payload.dogID, activeDogIDs == [dog],
+               let sent = payload.sportSignalEpoch.map(Date.init(timeIntervalSince1970:)) ?? payload.sentAt,
+               abs(sent.timeIntervalSinceNow) <= 12 {
+                if let device = payload.watchCollarDevice {
+                    // A provisioned watch is the sole starter. Do not race it with a delayed phone START.
+                    CollarBLEManager.shared.rememberWatchWalk(id, device: device)
+                } else {
+                    engageCollarIfNeeded(walkID: id)
+                }
+            }
+            updateAssist(payload)
             if currentActivity == nil {
                 startLiveActivity()
             } else {
@@ -1169,6 +1511,7 @@ final class WalkSessionManager: NSObject {
             }
         } else if payload.state == "ended" {
             guard activeSource == .watch, isRecording else { return }
+            endWatchCollar(discard: payload.discarded == true)
             resetActiveState()
             await endLiveActivity()
             refreshWidgetSnapshot()
@@ -1237,9 +1580,21 @@ final class WalkSessionManager: NSObject {
         var ctx: [String: Any] = [
             "selectedDogID": AppSettingsStore.shared.selectedDogIDString,
             "hkWriteMode": AppSettingsStore.shared.hkWriteMode.rawValue,
+            "sportRecording": AppSettingsStore.shared.sportRecording,
             "autoEndGuardEnabled": AppSettingsStore.shared.autoEndGuardEnabled,
             "puppyCapAlertEnabled": AppSettingsStore.shared.puppyCapAlertEnabled
         ]
+        let settings = AppSettingsStore.shared
+        ctx["collarDevice"] = ""
+        if settings.collarAutoStartWalkEnabled, let device = settings.pairedCollarPeripheralID {
+            let previous = WCSession.default.applicationContext
+            let cached = (previous["collarDevice"] as? String) == device ? previous["collarGrant"] as? Data : nil
+            if let grant = CollarBLEManager.shared.watchGrant ?? cached {
+                ctx["collarDevice"] = device
+                ctx["collarGrant"] = grant
+                ctx["collarDog"] = settings.pairedCollarDogID?.uuidString
+            }
+        }
         if let dogsData = try? encoder.encode(dogPayloads) {
             ctx["dogsJSON"] = dogsData
         }
@@ -1278,14 +1633,32 @@ final class WalkSessionManager: NSObject {
     private func ingestWatchPackageData(_ data: Data, persistOnFailure: Bool) -> Bool {
         let context = modelContext ?? DogWalkModelContainer.shared.mainContext
         do {
-            let envelope = try DogWalkJSON.makeDecoder().decode(DogWalkTransferEnvelope.self, from: data)
+            var envelope = try DogWalkJSON.makeDecoder().decode(DogWalkTransferEnvelope.self, from: data)
+            if let assist, let index = envelope.walks.firstIndex(where: {
+                $0.source == .watch && $0.id == assist.id && abs($0.startDate.timeIntervalSince(assist.start)) < 1
+            }) {
+                let points = SportRoute.fused(watch: envelope.walks[index].points,
+                                              phone: assist.points, breaks: assist.breaks + assist.watchBreaks,
+                                              family: assist.family)
+                envelope.walks[index].points = points
+                envelope.walks[index].bounds = GeoMath.bounds(for: points)
+            }
             let defaultWalker = fetchDefaultWalker(context: context)
             let importedWalkIDs = try TransferImportExportService.commitImportReturningWalkIDs(
                 envelope: envelope,
                 overrideDogIDs: nil,
                 overrideWalker: defaultWalker,
+                mergeWatchWithCollar: true,
                 context: context
             )
+            if let assist, envelope.walks.contains(where: { $0.source == .watch && $0.id == assist.id }) {
+                stopAssisting()
+                self.assist = nil
+            }
+            for walk in envelope.walks where walk.source == .watch {
+                CollarBLEManager.shared.finishWatchWalk(walk.id, device: walk.watchCollarDevice)
+                CollarBLEManager.shared.watchWalkImported(walk.id)
+            }
             // A local-only Watch may have ended out of range. Its saved file is also a final acknowledgement.
             if activeSource == .watch, isRecording, let confirmedWatchID,
                envelope.walks.contains(where: { $0.id == confirmedWatchID && $0.source == .watch }) {
@@ -1355,6 +1728,7 @@ extension WalkSessionManager: CLLocationManagerDelegate {
         let status = manager.authorizationStatus
         Task { @MainActor in
             self.locationAuthStatus = status
+            if status == .denied || status == .restricted { self.stopAssisting() }
             // 修复首单 0 GPS 缺陷：授权通过后若手机正在录制，立刻启动定位采集
             if (status == .authorizedAlways || status == .authorizedWhenInUse) {
                 if self.isRecording && self.activeSource == .phone && !self.isPaused {
@@ -1382,6 +1756,9 @@ extension WalkSessionManager: CLLocationManagerDelegate {
                     let label = [city, place].compactMap { $0 }.joined(separator: " · ")
                     cb(coord, label.isEmpty ? "当前位置" : label)
                 }
+            }
+            if self.isRecording, !self.isPaused, self.activeSource == .watch {
+                self.appendAssist(locations)
             }
             if self.isRecording, !self.isPaused, self.activeSource == .phone, let startDate = self.activeStartDate {
                 for loc in locations {
@@ -1411,6 +1788,7 @@ extension WalkSessionManager: HKWorkoutSessionDelegate {
             guard self.activeSource == .watch, self.mirroredWorkoutSession === workoutSession else { return }
             switch toState {
             case .paused:
+                self.stopAssisting()
                 self.isPaused = true
                 self.updateLiveActivity(force: true)
             case .running:
@@ -1453,10 +1831,12 @@ extension WalkSessionManager: HKWorkoutSessionDelegate {
 
 extension WalkSessionManager: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
+        let family = session.receivedApplicationContext["watchFamily"] as? String
         let paired = session.isPaired
         let installed = session.isWatchAppInstalled
         let reachable = session.isReachable
         Task { @MainActor in
+            self.watchFamily = installed ? (family.flatMap(WatchFamily.init(rawValue:)) ?? .unknown) : .unknown
             self.isWatchPaired = paired
             self.isWatchAppInstalled = installed
             self.isWatchReachable = reachable
@@ -1465,16 +1845,25 @@ extension WalkSessionManager: WCSessionDelegate {
     }
 
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
+        let family = session.receivedApplicationContext["watchFamily"] as? String
         let paired = session.isPaired
         let installed = session.isWatchAppInstalled
         let reachable = session.isReachable
         Task { @MainActor in
+            self.watchFamily = installed ? (family.flatMap(WatchFamily.init(rawValue:)) ?? .unknown) : .unknown
             self.isWatchPaired = paired
             self.isWatchAppInstalled = installed
             self.isWatchReachable = reachable
             if paired && installed {
                 self.syncDogsCatalogToWatch()
             }
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) {
+        let family = context["watchFamily"] as? String
+        Task { @MainActor in
+            self.watchFamily = family.flatMap(WatchFamily.init(rawValue:)) ?? .unknown
         }
     }
 
@@ -1488,10 +1877,24 @@ extension WalkSessionManager: WCSessionDelegate {
         let reachable = session.isReachable
         Task { @MainActor in
             self.isWatchReachable = reachable
+            if reachable { self.sendWatchLease(force: true) }
         }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        if let data = message["watchAction"] as? Data,
+           let action = try? JSONDecoder().decode(WatchRemoteAction.self, from: data) {
+            Task { @MainActor in await self.applyWatchAction(action) }
+            return
+        }
+        if message["sportReady"] as? Bool == true {
+            Task { @MainActor in self.sendWatchLease(force: true) }
+            return
+        }
+        if let data = message["sportBatch"] as? Data, let batch = try? JSONDecoder().decode(SportFixBatch.self, from: data) {
+            Task { @MainActor in self.receiveWatchBatch(batch) }
+            return
+        }
         let mirrorData = message["mirrorPayload"] as? Data
         Task { @MainActor in
             if let mirrorData,
@@ -1506,7 +1909,11 @@ extension WalkSessionManager: WCSessionDelegate {
               let state = try? DogWalkJSON.makeDecoder().decode(MirrorWalkLivePayload.self, from: data),
               state.state == "ended", let endedID = state.walkID else { return }
         Task { @MainActor in
-            guard self.confirmedWatchID == endedID else { return }
+            if state.discarded == true { CollarBLEManager.shared.markWatchDiscarded(walkID: endedID) }
+            guard self.confirmedWatchID == endedID else {
+                CollarBLEManager.shared.finishWatchWalk(endedID, device: state.watchCollarDevice, discard: state.discarded == true)
+                return
+            }
             await self.applyWatchLivePayload(state)
         }
     }

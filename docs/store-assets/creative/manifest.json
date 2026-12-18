@@ -1,0 +1,120 @@
+{
+  "generatedAt": "2026-12-15T07:17:44.251Z",
+  "appVersion": "1.0 (2)",
+  "assets": [
+    {
+      "id": "header",
+      "file": "标题_3840x1646.png",
+      "size": [
+        3840,
+        1646
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "65b81074f196a355c9a50d94e0452cf25a50c067da7a8435d62e1f7a746add59",
+      "appleSafeArea": [
+        1097,
+        493,
+        2743,
+        1154
+      ],
+      "layout": [
+        {
+          "left": 1150,
+          "top": 546,
+          "right": 2020,
+          "bottom": 971,
+          "overflow": false
+        },
+        {
+          "left": 2108,
+          "top": 514,
+          "right": 2374,
+          "bottom": 1092,
+          "overflow": false
+        },
+        {
+          "left": 2436,
+          "top": 540,
+          "right": 2694,
+          "bottom": 1101,
+          "overflow": false
+        },
+        {
+          "left": 2124,
+          "top": 1118,
+          "right": 2313,
+          "bottom": 1145,
+          "overflow": false
+        }
+      ],
+      "sources": [
+        {
+          "file": ".build/store-assets/raw/iphone-63/01_home.png",
+          "sha256": "1c5b48e0aa3bb2a6d3a6f16910cb3c67e72885fd32050860b4f28f7bce407b6a"
+        },
+        {
+          "file": ".build/store-assets/raw/iphone-63/02_active_walk.png",
+          "sha256": "19d4423e061207a4be40633c18afddab3c5766be0e352adf6880f63285f70a2a"
+        }
+      ]
+    },
+    {
+      "id": "search",
+      "file": "搜索结果_3840x2560.png",
+      "size": [
+        3840,
+        2560
+      ],
+      "channels": 3,
+      "hasAlpha": false,
+      "sha256": "0810b6d702f120928d3978178ab89dab6ba1bc4b72b0b1751bb7760b49323a35",
+      "appleSafeArea": [
+        836,
+        765,
+        3004,
+        1795
+      ],
+      "layout": [
+        {
+          "left": 936,
+          "top": 910,
+          "right": 1966,
+          "bottom": 1393,
+          "overflow": false
+        },
+        {
+          "left": 2060,
+          "top": 838,
+          "right": 2412,
+          "bottom": 1603,
+          "overflow": false
+        },
+        {
+          "left": 2516,
+          "top": 904,
+          "right": 2868,
+          "bottom": 1669,
+          "overflow": false
+        },
+        {
+          "left": 2218,
+          "top": 1712,
+          "right": 2461,
+          "bottom": 1747,
+          "overflow": false
+        }
+      ],
+      "sources": [
+        {
+          "file": ".build/store-assets/raw/iphone-63/02_active_walk.png",
+          "sha256": "19d4423e061207a4be40633c18afddab3c5766be0e352adf6880f63285f70a2a"
+        },
+        {
+          "file": ".build/store-assets/raw/iphone-63/03_footprints.png",
+          "sha256": "ed28c957b980ae8d1db64ba7d4da8991203c935057ee9e1c4a88617dbe4b2891"
+        }
+      ]
+    }
+  ]
+}

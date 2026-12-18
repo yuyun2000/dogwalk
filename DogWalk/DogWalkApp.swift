@@ -11,6 +11,7 @@ struct DogWalkApp: App {
     @State private var agentSync = AgentExportService.shared
     @State private var weather = WeatherService.shared
     @State private var cloudSync = CloudSyncService.shared
+    @State private var collar = CollarBLEManager.shared
     @State private var pendingImportPreview: ImportPreviewSummary?
     @State private var openURLError: String?
 
@@ -29,6 +30,7 @@ struct DogWalkApp: App {
         #endif
         WalkSessionManager.shared.attach(modelContext: sharedContainer.mainContext)
         CloudSyncService.shared.attach(modelContext: sharedContainer.mainContext)
+        CollarBLEManager.shared.attach(modelContext: sharedContainer.mainContext)
     }
 
     var body: some Scene {
@@ -41,6 +43,7 @@ struct DogWalkApp: App {
                 .environment(agentSync)
                 .environment(weather)
                 .environment(cloudSync)
+                .environment(collar)
                 .preferredColorScheme(DogWalkThemePalette.preferredColorScheme(for: settings.uiLayout))
                 .onOpenURL { url in
                     handleIncomingURL(url)

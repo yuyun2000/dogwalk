@@ -72,7 +72,7 @@ struct ActiveWalkView: View {
                     Button("收起") { dismiss() }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Text(session.activeSource == .watch ? "Apple Watch 联动" : "iPhone 记录")
+                    Text(session.recordingSourceTitle)
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                 }
@@ -130,7 +130,7 @@ struct ActiveWalkView: View {
         HStack(spacing: 10) {
             Image(systemName: "location.slash.fill")
                 .foregroundStyle(.orange)
-            Text("未开启定位权限，本次仅记录时长无法绘制 GPS 轨迹。")
+            Text("未开启定位，无法绘制轨迹。允许运动与健身后仍可计步估距。")
                 .font(.caption)
                 .foregroundStyle(palette.primaryText)
             Spacer()
@@ -260,9 +260,12 @@ private struct ActiveWalkLiveMapView: View {
     let homeLabel: String
 
     @Environment(WalkSessionManager.self) private var session
+    @Environment(CollarBLEManager.self) private var collar
 
     var body: some View {
-        let coords = session.activePoints.map(\.mapDisplayCoordinate)
+        let parts = FootprintMap.segments(session.activePoints)
+        let dogCoords = session.activeDogPoints
+            .map(\.mapDisplayCoordinate)
         Map(position: $camera) {
             UserAnnotation()
             if let home = homeCoordinate, home.isValid {
@@ -270,9 +273,24 @@ private struct ActiveWalkLiveMapView: View {
                     HomeMapPinView(compact: true)
                 }
             }
-            if coords.count > 1 {
-                MapPolyline(coordinates: coords)
-                    .stroke(accent, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+            ForEach(parts.indices, id: \.self) { index in
+                MapPolyline(coordinates: parts[index].map(\.mapDisplayCoordinate))
+                    .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+            }
+            if dogCoords.count > 1 {
+                MapPolyline(coordinates: dogCoords)
+                    .stroke(Color.orange, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
+            }
+            if let latestDog = dogCoords.last {
+                Annotation(session.activeDogName, coordinate: latestDog) {
+                    Image(systemName: "pawprint.fill")
+                        .font(.caption.bold())
+                        .foregroundStyle(.white)
+                        .padding(7)
+                        .background(Color.orange, in: Circle())
+                        .overlay(Circle().stroke(.white, lineWidth: 2))
+                        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                }
             }
             ForEach(session.activeEvents) { ev in
                 if let lat = ev.latitude, let lon = ev.longitude {
@@ -335,11 +353,16 @@ private struct ActiveWalkLiveMapView: View {
 private struct ActiveWalkTelemetryHeader: View {
     let palette: DogWalkThemePalette
     @Environment(WalkSessionManager.self) private var session
+    @Environment(CollarBLEManager.self) private var collar
 
     var body: some View {
         VStack(spacing: 12) {
             if let cap = session.activePuppyCapMinutes {
                 capBanner(capMinutes: cap)
+            }
+
+            if collar.isConnected || session.activeCollarSessionID != nil {
+                collarTelemetryStrip
             }
 
             HStack(alignment: .firstTextBaseline) {
@@ -354,12 +377,19 @@ private struct ActiveWalkTelemetryHeader: View {
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
-                    Text("距离")
+                    Text(session.estimatedDistance ? "距离 · 含计步估算" : "距离")
                         .font(.caption)
                         .foregroundStyle(palette.secondaryText)
                     Text(ChineseFormat.distance(session.activeDistanceMeters))
                         .font(.title2.weight(.semibold).monospacedDigit())
                         .foregroundStyle(palette.primaryText)
+                    if let steps = session.stepCount {
+                        Text("我的步数 · \(steps) 步")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(palette.secondaryText)
+                    } else if session.motionDenied {
+                        Text("计步未授权").font(.caption).foregroundStyle(.orange)
+                    }
                     if let hr = session.activeAverageHeartRate, hr > 0 {
                         Text("心率 \(ChineseFormat.heartRate(hr))")
                             .font(.caption2.monospacedDigit())
@@ -396,6 +426,76 @@ private struct ActiveWalkTelemetryHeader: View {
             ProgressView(value: ratio)
                 .tint(barColor)
         }
+    }
+
+    private var collarTelemetryStrip: some View {
+        let status = collar.liveStatus
+        let recording = collar.isConnected && status?.mode == .walking &&
+            status?.sessionId == session.activeCollarSessionID
+        let dogDist = session.activeDogDistanceMeters
+        let sprints = recording ? Int(status?.sprintCount ?? 0) : 0
+        let battery = collar.batteryPct
+        let statusPrefix: String = {
+            if !collar.isConnected { return "项圈未连接" }
+            if status?.mode == .savePending { return "待保存，请勿断电" }
+            if recording, let status {
+                return status.recordingLabel(expected: session.activeCollarSessionID, diagnostic: collar.gpsDiagnostic)
+            }
+            return session.activeCollarSessionID == nil ? "项圈已连" : "等待项圈确认"
+        }()
+
+        return HStack(spacing: 6) {
+            Circle()
+                .fill(recording ? Color.orange : Color.gray)
+                .frame(width: 7, height: 7)
+            Image(systemName: "pawprint.fill")
+                .font(.caption2)
+                .foregroundStyle(.orange)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(statusPrefix)
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(palette.primaryText)
+                if recording || dogDist > 0 {
+                    Text(collarSummaryText(dogDist: dogDist, steps: recording ? collar.liveDogSteps : nil,
+                                           sprints: sprints, battery: battery))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(palette.secondaryText)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 4)
+            if collar.supportsFind {
+                Button {
+                    collar.beepCollar(seconds: 3)
+                } label: {
+                    Image(systemName: "speaker.wave.2.fill")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(Color.orange.opacity(0.16), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("让项圈蜂鸣寻狗")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.orange.opacity(0.25), lineWidth: 1)
+        )
+    }
+
+    private func collarSummaryText(dogDist: Double, steps: Int?, sprints: Int, battery: Int?) -> String {
+        var parts = ["狗狗约 \(ChineseFormat.distance(dogDist))"]
+        if let steps { parts.append("约 \(steps) 步") }
+        if sprints > 0 { parts.append("冲刺 \(sprints) 次") }
+        if let battery {
+            parts.append("电量约 \(battery)%")
+        }
+        return parts.joined(separator: " · ")
     }
 }
 

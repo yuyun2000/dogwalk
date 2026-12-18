@@ -25,7 +25,13 @@ struct WatchRootView: View {
 
     var body: some View {
         Group {
-            if manager.isRecording {
+            if manager.legacyAssistance {
+                VStack {
+                    Text("正在辅助定位")
+                    Text("更新 iPhone 端后可在手表操作").font(.caption)
+                    Button("停止辅助") { manager.declinePhoneAssistance() }
+                }
+            } else if manager.showingWalk {
                 activeSessionView
             } else {
                 idleHomeView
@@ -48,8 +54,11 @@ struct WatchRootView: View {
             }
             #endif
         }
-        .onChange(of: manager.isRecording) { _, recording in
-            if recording {
+        .onChange(of: manager.displayedWalkID) { _, id in
+            showEndConfirmSheet = false
+            showStoolSheet = false
+            showSocialSheet = false
+            if id != nil {
                 let maxIdx = max(0, manager.watchLayout.effectivePageOrder.count - 1)
                 activePage = min(manager.watchLayout.defaultActivePage, maxIdx)
             } else {
@@ -98,12 +107,13 @@ struct WatchRootView: View {
                 .buttonStyle(.borderedProminent)
                 .tint(.red)
 
-                Button("放弃本次", role: .destructive) {
-                    showEndConfirmSheet = false
-                    Task { await manager.discardWalk() }
+                if !manager.assistingPhone {
+                    Button("放弃本次", role: .destructive) {
+                        showEndConfirmSheet = false
+                        Task { await manager.discardWalk() }
+                    }
+                    .buttonStyle(.bordered)
                 }
-                .buttonStyle(.bordered)
-
                 Button("继续遛狗") {
                     showEndConfirmSheet = false
                 }
@@ -129,6 +139,16 @@ struct WatchRootView: View {
 
     // MARK: - 待机首页（支持 Agent 自定义主题色、大标题与贴士）
 
+    @ViewBuilder private var collarStatus: some View {
+        if let message = manager.collar.message {
+            Button(message) { manager.collar.retry() }
+                .font(.caption2).lineLimit(1).minimumScaleFactor(0.7)
+                .buttonStyle(.plain)
+                .foregroundStyle(manager.collar.needsRetry ? Color.orange : themeAccent)
+                .allowsHitTesting(manager.collar.needsRetry)
+        }
+    }
+
     private var idleHomeView: some View {
         NavigationStack {
             VStack(spacing: 8) {
@@ -150,7 +170,9 @@ struct WatchRootView: View {
                     }
                 }
 
-                if manager.watchLayout.showIdleTip != false {
+                if manager.collar.message != nil {
+                    collarStatus
+                } else if manager.watchLayout.showIdleTip != false {
                     if let tip = manager.watchLayout.idleTipText, !tip.isEmpty {
                         Text(tip)
                             .font(.caption2)
@@ -211,7 +233,9 @@ struct WatchRootView: View {
             }
             .tabViewStyle(.page)
 
-            if let toast = manager.statusToast, !isLuminanceReduced {
+            if manager.collar.needsRetry && pages.indices.contains(activePage) && pages[activePage] != .controls {
+                collarStatus.background(.black, in: Capsule())
+            } else if let toast = manager.statusToast, !isLuminanceReduced {
                 Text(toast)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
@@ -258,9 +282,12 @@ struct WatchRootView: View {
 
             HStack(spacing: 8) {
                 if metrics.contains(.distance) {
-                    Text(ChineseFormat.distance(manager.distanceMeters))
+                    Text((manager.estimatedDistance ? "≈" : "") + ChineseFormat.distance(manager.distanceMeters))
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
+                }
+                if let steps = manager.stepCount {
+                    Text("\(steps) 步").font(.caption2.monospacedDigit())
                 }
                 if metrics.contains(.heartRate), manager.heartRateBPM > 0 {
                     Label("\(Int(manager.heartRateBPM))", systemImage: "heart.fill")
@@ -269,7 +296,11 @@ struct WatchRootView: View {
                 }
             }
 
-            if metrics.contains(.puppyCap), manager.selectedDog.puppyCapMinutes > 0 {
+            if !manager.assistingPhone, manager.collar.message != nil {
+                collarStatus
+            } else if manager.assistingPhone {
+                Text(manager.isPhoneReachable ? (manager.isPaused ? "iPhone 已暂停" : "iPhone 记录中") : "等待 iPhone").font(.caption2).foregroundStyle(.secondary)
+            } else if metrics.contains(.puppyCap), manager.selectedDog.puppyCapMinutes > 0 {
                 let ratio = min(1.0, Double(manager.elapsedSeconds) / Double(manager.selectedDog.puppyCapMinutes * 60))
                 ProgressView(value: ratio)
                     .tint(manager.hasAlertedPuppyCap ? .red : themeAccent)
@@ -310,7 +341,7 @@ struct WatchRootView: View {
                     .font(.caption.monospacedDigit().weight(.semibold))
                     .foregroundStyle(themeAccent)
                 Spacer()
-                Text(ChineseFormat.distance(manager.distanceMeters))
+                Text((manager.estimatedDistance ? "≈" : "") + ChineseFormat.distance(manager.distanceMeters))
                     .font(.caption2.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
@@ -435,7 +466,7 @@ struct WatchRootView: View {
                 statusMetric("我的心率", symbol: "heart.fill", color: .pink,
                              value: heartRate.map { "\($0)" } ?? "—",
                              spokenValue: heartRate.map { "每分钟 \($0) 次" } ?? "暂无读数")
-                statusMetric("轨迹点", symbol: "location.fill", color: .mint,
+                statusMetric(manager.sportRecording ? "运动模式" : "轨迹点", symbol: "location.fill", color: .mint,
                              value: "\(manager.routePointCount)", spokenValue: "\(manager.routePointCount) 个")
             }
 
@@ -490,6 +521,7 @@ struct WatchRootView: View {
 
     // 手机能响应即时消息，并不代表某条记录已经传送成功。
     private var connectionSummary: String {
+        if manager.assistingPhone { return manager.isPhoneReachable ? "iPhone 主记录" : "等待 iPhone" }
         if manager.pendingTransferCount > 0 { return "待传 \(manager.pendingTransferCount) 条" }
         return manager.isPhoneReachable ? "iPhone 已连接" : "手表记录"
     }
@@ -499,7 +531,7 @@ struct WatchRootView: View {
             VStack(spacing: 8) {
                 Text(manager.isPhoneReachable ? "iPhone 已连接" : "手表记录")
                     .font(.headline)
-                Text(manager.isPhoneReachable
+                Text(manager.assistingPhone ? "手表打点、暂停和结束会同步到手机，由手机保存本次遛狗。" : manager.isPhoneReachable
                      ? "保存本次遛狗后，手表会自动发送记录。"
                      : "暂时联系不上 iPhone。保存后手表会自动尝试发送。")
                     .font(.caption)
@@ -511,6 +543,16 @@ struct WatchRootView: View {
                     .tint(.orange)
                 }
                 Divider()
+                if let steps = manager.stepCount {
+                    Text("我的步数 · \(steps) 步")
+                }
+                if manager.estimatedDistance { Text("含计步估距").font(.caption2) }
+                if manager.assistingPhone {
+                    Button("退出联动") {
+                        showStatusDetails = false
+                        manager.declinePhoneAssistance()
+                    }
+                }
                 Text("健康写入设置")
                     .font(.caption2)
                     .foregroundStyle(.secondary)

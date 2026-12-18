@@ -113,9 +113,9 @@ enum StoreDemoFixtureLoader {
         // 默认选中「米糕」；若传入 `--demo-dog=puppy` 则选中幼犬「豆包」
         settings.selectedDogID = (requestedDog == "puppy") ? doubaoID : migaoID
 
-        // 常住地使用公开公园地标（深圳人才公园附近，标准 WGS-84，绝不涉及真实私人地址）
-        let homeWGS = GeoCoordinate(latitude: 22.5186, longitude: 113.9422)
-        settings.setHome(coordinate: homeWGS, label: "深圳湾 · 人才公园东")
+        // 常住地使用公开公园旁住宅街区坐标（人才公园西，标准 WGS-84，绝不涉及真实私人地址）
+        let homeWGS = GeoCoordinate(latitude: 22.513625, longitude: 113.938331)
+        settings.setHome(coordinate: homeWGS, label: "人才公园西")
         settings.weatherTipEnabled = true
         settings.autoEndGuardEnabled = true
         settings.puppyCapAlertEnabled = true
@@ -149,7 +149,7 @@ enum StoreDemoFixtureLoader {
                     updatedBy: "AI 界面设计师",
                     updatedAt: now
                 ),
-                updatedAt: now,
+                updatedAt: now.addingTimeInterval(-12 * 60),
                 designedBy: "AI 界面设计师",
                 themeTokens: AgentThemeTokens(
                     customThemeName: "京都抹茶手账",
@@ -175,7 +175,7 @@ enum StoreDemoFixtureLoader {
             settings.applyAgentLayout(aiLayout, designer: "AI 界面设计师")
         }
 
-        // 3. 预设清晰的 Apple 天气快照（避免未签名模拟器报 WeatherKit 错误）
+        // 3. 预设清晰的 Apple 天气快照（避免未签名模拟器报 WeatherKit 错误，更新时间略早于当前时钟保持一致）
         let demoWeather = WalkWeatherSnapshot(
             temperatureC: 20.6,
             apparentTemperatureC: 20.4,
@@ -186,7 +186,7 @@ enum StoreDemoFixtureLoader {
             uvIndex: 2,
             conditionDescription: "多云微风",
             symbolName: "cloud.sun.fill",
-            fetchedAt: now,
+            fetchedAt: now.addingTimeInterval(-3 * 60),
             locationLabel: "深圳湾"
         )
         weather.snapshot = demoWeather
@@ -194,25 +194,40 @@ enum StoreDemoFixtureLoader {
         weather.attributionLegalURL = URL(string: "https://weatherkit.apple.com/legal-attribution.html")
         weather.lastError = nil
 
-        // 4. 构造近 14 天丰富真实的深圳公开公园散步记录 + 惠州双月湾周末旅行
+        // 4. 构造近 14 天严格贴合真实公园步道与海滨绿道的散步记录 + 惠州双月湾周末旅行
         let tripID = UUID(uuidString: "22222222-3333-4444-5555-666666660001") ?? UUID()
         var tripWalkIDs: [UUID] = []
+
+        enum TrailKind {
+            case talentFullLoop
+            case talentNorthEast
+            case talentSouthLoop
+            case talentWestShort
+            case szBayCoastalFull
+            case szBayCoastalMid
+            case szBayCoastalShort
+            case xiangmiLoop
+            case xiangmiReverse
+            case qianhaiGreenway
+            case lianhuaLoop
+            case shuangyueBeachRound
+            case shuangyueLagoonRound
+        }
 
         struct WalkSpec {
             let daysAgo: Int
             let hour: Int
             let minute: Int
+            let recentMinutesAgo: Int?
             let durationMin: Int
-            let distanceMeters: Double
             let heartRate: Double
             let source: WalkSource
             let walker: WalkerEntity
             let dogs: [UUID]
             let place: String
             let city: String
-            let centerLat: Double
-            let centerLon: Double
-            let radiusMeters: Double
+            let trail: TrailKind
+            let jitterSeed: Int
             let note: String?
             let peeCount: Int
             let poopScore: Int?
@@ -221,53 +236,87 @@ enum StoreDemoFixtureLoader {
         }
 
         let specs: [WalkSpec] = [
-            // 今天（2次：上午人才公园 24m + 下午深圳湾公园 21m = 45/60m -> 75% 进度环）
-            WalkSpec(daysAgo: 0, hour: 8, minute: 15, durationMin: 24, distanceMeters: 1680, heartRate: 102, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳人才公园", city: "深圳市", centerLat: 22.5174, centerLon: 113.9410, radiusMeters: 165, note: "晨光特别温柔，绕湖走了一整圈，遇到两只柴犬玩得很开心。", peeCount: 2, poopScore: 2, socialNote: "遇到小型犬", isTrip: false),
-            WalkSpec(daysAgo: 0, hour: 15, minute: 20, durationMin: 21, distanceMeters: 1450, heartRate: 106, source: .watch, walker: meWalker, dogs: [migaoID, doubaoID], place: "深圳湾公园", city: "深圳市", centerLat: 22.5138, centerLon: 113.9422, radiusMeters: 135, note: "绿道微风很舒服，豆包第一次看到海鸥好奇地坐着看了好久。", peeCount: 2, poopScore: 2, socialNote: "草坪野餐人群", isTrip: false),
+            // 今天（2次：上午人才公园 24m + 近期深圳湾公园海滨绿道 21m = 45/60m -> 75% 进度环）
+            // 注意：recentMinutesAgo 锚定为当前时间之前，确保任何时段截屏都不会出现「未来时间」
+            WalkSpec(daysAgo: 0, hour: 8, minute: 10, recentMinutesAgo: nil, durationMin: 24, heartRate: 102, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳人才公园", city: "深圳市", trail: .talentNorthEast, jitterSeed: 1, note: "晨光特别温柔，沿湖泊碧道绕北岸走了一大段，遇到两只柴犬玩得很开心。", peeCount: 2, poopScore: 2, socialNote: "遇到小型犬", isTrip: false),
+            WalkSpec(daysAgo: 0, hour: 13, minute: 0, recentMinutesAgo: 46, durationMin: 21, heartRate: 106, source: .watch, walker: meWalker, dogs: [migaoID, doubaoID], place: "深圳湾公园", city: "深圳市", trail: .szBayCoastalShort, jitterSeed: 2, note: "流花山往小沙山一段绿道微风很舒服，豆包第一次看到海鸥好奇地坐着看了好久。", peeCount: 2, poopScore: 2, socialNote: "草坪野餐人群", isTrip: false),
 
             // 昨天
-            WalkSpec(daysAgo: 1, hour: 7, minute: 50, durationMin: 28, distanceMeters: 1920, heartRate: 104, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳人才公园", city: "深圳市", centerLat: 22.5170, centerLon: 113.9415, radiusMeters: 180, note: "状态很好，全程不爆冲。", peeCount: 2, poopScore: 2, socialNote: nil, isTrip: false),
-            WalkSpec(daysAgo: 1, hour: 18, minute: 30, durationMin: 35, distanceMeters: 2480, heartRate: 108, source: .phone, walker: familyWalker, dogs: [migaoID], place: "香蜜公园", city: "深圳市", centerLat: 22.5488, centerLon: 114.0112, radiusMeters: 210, note: "家人帮忙带去玫瑰园栈道散步。", peeCount: 3, poopScore: 2, socialNote: "慢跑路人", isTrip: false),
-            WalkSpec(daysAgo: 1, hour: 17, minute: 10, durationMin: 10, distanceMeters: 620, heartRate: 96, source: .watch, walker: meWalker, dogs: [doubaoID], place: "深圳人才公园", city: "深圳市", centerLat: 22.5180, centerLon: 113.9418, radiusMeters: 110, note: "幼犬护膝短训，10 分钟准时结束。", peeCount: 1, poopScore: 2, socialNote: "婴儿车经过", isTrip: false),
+            WalkSpec(daysAgo: 1, hour: 7, minute: 50, recentMinutesAgo: nil, durationMin: 35, heartRate: 104, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳人才公园", city: "深圳市", trail: .talentFullLoop, jitterSeed: 3, note: "绕湖完整走完一整圈过星光桥，全程不爆冲。", peeCount: 2, poopScore: 2, socialNote: nil, isTrip: false),
+            WalkSpec(daysAgo: 1, hour: 18, minute: 20, recentMinutesAgo: nil, durationMin: 24, heartRate: 108, source: .phone, walker: familyWalker, dogs: [migaoID], place: "香蜜公园", city: "深圳市", trail: .xiangmiLoop, jitterSeed: 4, note: "家人帮忙带去玫瑰园与花蜜湖栈道散步。", peeCount: 3, poopScore: 2, socialNote: "慢跑路人", isTrip: false),
+            WalkSpec(daysAgo: 1, hour: 17, minute: 10, recentMinutesAgo: nil, durationMin: 10, heartRate: 96, source: .watch, walker: meWalker, dogs: [doubaoID], place: "深圳人才公园", city: "深圳市", trail: .talentWestShort, jitterSeed: 5, note: "幼犬护膝短训，沿西岸草坪慢走 10 分钟准时结束。", peeCount: 1, poopScore: 2, socialNote: "婴儿车经过", isTrip: false),
 
             // 2 天前
-            WalkSpec(daysAgo: 2, hour: 8, minute: 20, durationMin: 31, distanceMeters: 2150, heartRate: 105, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳湾公园", city: "深圳市", centerLat: 22.5142, centerLon: 113.9416, radiusMeters: 145, note: "沿绿道慢慢嗅闻探索。", peeCount: 2, poopScore: 3, socialNote: nil, isTrip: false),
-            WalkSpec(daysAgo: 2, hour: 19, minute: 10, durationMin: 30, distanceMeters: 2040, heartRate: 101, source: .watch, walker: meWalker, dogs: [migaoID], place: "前海石公园", city: "深圳市", centerLat: 22.5262, centerLon: 113.8935, radiusMeters: 190, note: "看摩天轮日落，大草坪很宽敞。", peeCount: 2, poopScore: 2, socialNote: "滑板少年", isTrip: false),
+            WalkSpec(daysAgo: 2, hour: 8, minute: 20, recentMinutesAgo: nil, durationMin: 27, heartRate: 105, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳湾公园", city: "深圳市", trail: .szBayCoastalFull, jitterSeed: 6, note: "从流花山一路走到北湾鹭港，沿途慢慢嗅闻探索。", peeCount: 2, poopScore: 3, socialNote: nil, isTrip: false),
+            WalkSpec(daysAgo: 2, hour: 19, minute: 10, recentMinutesAgo: nil, durationMin: 25, heartRate: 101, source: .watch, walker: meWalker, dogs: [migaoID], place: "前海桂湾公园", city: "深圳市", trail: .qianhaiGreenway, jitterSeed: 7, note: "两岸绿道傍晚很凉快，阳光草坪特别宽敞。", peeCount: 2, poopScore: 2, socialNote: "滑板少年", isTrip: false),
 
             // 3 天前
-            WalkSpec(daysAgo: 3, hour: 8, minute: 10, durationMin: 26, distanceMeters: 1780, heartRate: 99, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳人才公园", city: "深圳市", centerLat: 22.5176, centerLon: 113.9408, radiusMeters: 165, note: nil, peeCount: 2, poopScore: 2, socialNote: nil, isTrip: false),
-            WalkSpec(daysAgo: 3, hour: 18, minute: 45, durationMin: 38, distanceMeters: 2620, heartRate: 110, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳湾公园", city: "深圳市", centerLat: 22.5132, centerLon: 113.9412, radiusMeters: 150, note: "傍晚微风超舒服。", peeCount: 3, poopScore: 2, socialNote: nil, isTrip: false),
+            WalkSpec(daysAgo: 3, hour: 8, minute: 10, recentMinutesAgo: nil, durationMin: 26, heartRate: 99, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳人才公园", city: "深圳市", trail: .talentSouthLoop, jitterSeed: 8, note: nil, peeCount: 2, poopScore: 2, socialNote: nil, isTrip: false),
+            WalkSpec(daysAgo: 3, hour: 18, minute: 45, recentMinutesAgo: nil, durationMin: 24, heartRate: 110, source: .watch, walker: meWalker, dogs: [migaoID], place: "深圳湾公园", city: "深圳市", trail: .szBayCoastalMid, jitterSeed: 9, note: "傍晚海风超舒服。", peeCount: 3, poopScore: 2, socialNote: nil, isTrip: false),
 
             // 4 天前
-            WalkSpec(daysAgo: 4, hour: 8, minute: 30, durationMin: 29, distanceMeters: 1980, heartRate: 103, source: .watch, walker: meWalker, dogs: [migaoID], place: "莲花山公园", city: "深圳市", centerLat: 22.5536, centerLon: 114.0585, radiusMeters: 210, note: "风筝广场边缘阴凉小路。", peeCount: 2, poopScore: 3, socialNote: "放风筝人群", isTrip: false),
-            WalkSpec(daysAgo: 4, hour: 19, minute: 0, durationMin: 27, distanceMeters: 1820, heartRate: 100, source: .phone, walker: familyWalker, dogs: [migaoID], place: "深圳人才公园", city: "深圳市", centerLat: 22.5168, centerLon: 113.9414, radiusMeters: 160, note: nil, peeCount: 2, poopScore: 2, socialNote: nil, isTrip: false),
+            WalkSpec(daysAgo: 4, hour: 8, minute: 30, recentMinutesAgo: nil, durationMin: 22, heartRate: 103, source: .watch, walker: meWalker, dogs: [migaoID], place: "莲花山公园", city: "深圳市", trail: .lianhuaLoop, jitterSeed: 10, note: "绕漾日湖与雨林溪谷阴凉步道慢慢逛。", peeCount: 2, poopScore: 3, socialNote: "放风筝人群", isTrip: false),
+            WalkSpec(daysAgo: 4, hour: 19, minute: 0, recentMinutesAgo: nil, durationMin: 34, heartRate: 100, source: .phone, walker: familyWalker, dogs: [migaoID], place: "深圳人才公园", city: "深圳市", trail: .talentFullLoop, jitterSeed: 11, note: nil, peeCount: 2, poopScore: 2, socialNote: nil, isTrip: false),
 
             // 5 天前（双月湾周末旅行 Day 2）
-            WalkSpec(daysAgo: 5, hour: 9, minute: 10, durationMin: 46, distanceMeters: 3180, heartRate: 112, source: .watch, walker: meWalker, dogs: [migaoID], place: "双月湾海滨栈道", city: "惠州市", centerLat: 22.5928, centerLon: 114.8892, radiusMeters: 280, note: "清晨沙滩几乎没人，米糕踩着浅浪跑得耳朵都在飞！", peeCount: 3, poopScore: 2, socialNote: "海浪声", isTrip: true),
+            WalkSpec(daysAgo: 5, hour: 9, minute: 10, recentMinutesAgo: nil, durationMin: 36, heartRate: 112, source: .watch, walker: meWalker, dogs: [migaoID], place: "双月湾海滨栈道", city: "惠州市", trail: .shuangyueBeachRound, jitterSeed: 12, note: "清晨海岸步道几乎没人，米糕吹着海风跑得耳朵都在飞！", peeCount: 3, poopScore: 2, socialNote: "海浪声", isTrip: true),
 
             // 6 天前（双月湾周末旅行 Day 1）
-            WalkSpec(daysAgo: 6, hour: 16, minute: 40, durationMin: 42, distanceMeters: 2860, heartRate: 109, source: .watch, walker: meWalker, dogs: [migaoID], place: "双月湾观景海岸", city: "惠州市", centerLat: 22.5912, centerLon: 114.8865, radiusMeters: 260, note: "第一次带米糕自驾看海，抵达民宿放下行李就冲去吹海风。", peeCount: 3, poopScore: 2, socialNote: "自驾长途乘车", isTrip: true),
+            WalkSpec(daysAgo: 6, hour: 16, minute: 40, recentMinutesAgo: nil, durationMin: 38, heartRate: 109, source: .watch, walker: meWalker, dogs: [migaoID], place: "双月湾观景海岸", city: "惠州市", trail: .shuangyueLagoonRound, jitterSeed: 13, note: "第一次带米糕自驾看海，抵达民宿放下行李就冲去吹海风。", peeCount: 3, poopScore: 2, socialNote: "自驾长途乘车", isTrip: true),
 
             // 8 天前
-            WalkSpec(daysAgo: 8, hour: 18, minute: 20, durationMin: 34, distanceMeters: 2340, heartRate: 105, source: .watch, walker: meWalker, dogs: [migaoID], place: "香蜜公园", city: "深圳市", centerLat: 22.5492, centerLon: 114.0108, radiusMeters: 210, note: nil, peeCount: 2, poopScore: 2, socialNote: nil, isTrip: false)
+            WalkSpec(daysAgo: 8, hour: 18, minute: 20, recentMinutesAgo: nil, durationMin: 21, heartRate: 105, source: .watch, walker: meWalker, dogs: [migaoID], place: "香蜜公园", city: "深圳市", trail: .xiangmiReverse, jitterSeed: 14, note: nil, peeCount: 2, poopScore: 2, socialNote: nil, isTrip: false)
         ]
 
+        let startOfToday = cal.startOfDay(for: now)
         for spec in specs {
-            guard let baseDay = cal.date(byAdding: .day, value: -spec.daysAgo, to: now) else { continue }
-            var comps = cal.dateComponents([.year, .month, .day], from: baseDay)
-            comps.hour = spec.hour
-            comps.minute = spec.minute
-            let start = cal.date(from: comps) ?? baseDay
+            let start: Date
+            if spec.daysAgo == 0, let minsAgo = spec.recentMinutesAgo {
+                let candidate = now.addingTimeInterval(-TimeInterval((minsAgo + spec.durationMin) * 60))
+                start = max(startOfToday.addingTimeInterval(30 * 60), candidate)
+            } else if spec.daysAgo == 0 {
+                var comps = cal.dateComponents([.year, .month, .day], from: now)
+                comps.hour = spec.hour
+                comps.minute = spec.minute
+                let scheduled = cal.date(from: comps) ?? now
+                let latestAllowed = now.addingTimeInterval(-TimeInterval((spec.durationMin + 95) * 60))
+                start = max(startOfToday.addingTimeInterval(10 * 60), min(scheduled, latestAllowed))
+            } else {
+                guard let baseDay = cal.date(byAdding: .day, value: -spec.daysAgo, to: now) else { continue }
+                var comps = cal.dateComponents([.year, .month, .day], from: baseDay)
+                comps.hour = spec.hour
+                comps.minute = spec.minute
+                start = cal.date(from: comps) ?? baseDay
+            }
             let end = start.addingTimeInterval(TimeInterval(spec.durationMin * 60))
 
-            let points = makeScenicLoopTrack(
-                centerLat: spec.centerLat,
-                centerLon: spec.centerLon,
-                radiusMeters: spec.radiusMeters,
-                startDate: start,
+            let waypoints: [(Double, Double)] = {
+                switch spec.trail {
+                case .talentFullLoop: return Self.talentLoopWGS
+                case .talentNorthEast: return Array(Self.talentLoopWGS[0...24])
+                case .talentSouthLoop: return Array(Self.talentLoopWGS[18...34]) + Array(Self.talentLoopWGS[1...6])
+                case .talentWestShort: return Array(Self.talentLoopWGS[0...8])
+                case .szBayCoastalFull: return Self.szBayNorthWGS
+                case .szBayCoastalMid: return Array(Self.szBayNorthWGS[0...14])
+                case .szBayCoastalShort: return Array(Self.szBayNorthWGS[2...16])
+                case .xiangmiLoop: return Self.xiangmiWGS
+                case .xiangmiReverse: return Array(Self.xiangmiWGS.reversed())
+                case .qianhaiGreenway: return Self.qianhaiWGS
+                case .lianhuaLoop: return Self.lianhuaWGS
+                case .shuangyueBeachRound:
+                    return Self.shuangyueBeachWGS + Array(Self.shuangyueBeachWGS.dropLast().reversed())
+                case .shuangyueLagoonRound:
+                    return Self.shuangyueRoadWGS + Array(Self.shuangyueRoadWGS.dropLast().reversed())
+                }
+            }()
+
+            let points = makePathTrack(
+                waypoints: waypoints,
                 durationSeconds: TimeInterval(spec.durationMin * 60),
-                count: 42
+                targetCount: 48,
+                jitterSeed: spec.jitterSeed
             )
+            let actualDistance = Self.polylineDistanceMeters(points)
 
             let walkID = UUID()
             if spec.isTrip {
@@ -279,7 +328,7 @@ enum StoreDemoFixtureLoader {
                 startDate: start,
                 endDate: end,
                 activeSeconds: spec.durationMin * 60,
-                distanceMeters: spec.distanceMeters,
+                distanceMeters: actualDistance,
                 averageHeartRate: nil,
                 source: spec.source,
                 walkerID: spec.walker.id,
@@ -344,7 +393,7 @@ enum StoreDemoFixtureLoader {
                 startDate: tripStart,
                 endDate: tripEnd,
                 city: "惠州市",
-                note: "带米糕第一次去海边过周末，人少沙软，两天走了 6 公里海景线。",
+                note: "带米糕第一次去海边过周末，人少沙软，两天走了 4 公里海景线。",
                 walkIDs: tripWalkIDs,
                 updatedAt: tripEnd
             )
@@ -370,36 +419,44 @@ enum StoreDemoFixtureLoader {
             context.insert(WeightEntryEntity(dogID: migaoID, date: d, kg: kg, note: daysAgo == 3 ? "体型标准" : nil))
         }
         let doubaoWeights: [(Int, Double)] = [
-            (28, 3.2), (21, 3.8), (14, 4.5), (7, 5.1), (1, 5.7)
+            (21, 3.8), (11, 4.7), (1, 5.6)
         ]
         for (daysAgo, kg) in doubaoWeights {
             let d = cal.date(byAdding: .day, value: -daysAgo, to: now) ?? now
             context.insert(WeightEntryEntity(dogID: doubaoID, date: d, kg: kg, note: daysAgo == 1 ? "食欲超好" : nil))
         }
 
-        // 7. 社会化清单体验（为豆包和米糕打勾 18 项，呈现饱满进度）
+        // 7. 社会化清单体验（每项累计 3 次正向接触计为达标：豆包 16/40 达标 + 2 项进行中；米糕 28/40 达标）
         let items = ((try? context.fetch(FetchDescriptor<SocialItemEntity>())) ?? []).sorted { $0.sortOrder < $1.sortOrder }
-        let reactions: [SocialReaction] = [.calm, .curious, .curious, .calm, .calm]
+        let reactions: [SocialReaction] = [.calm, .curious, .calm]
         for (idx, item) in items.prefix(18).enumerated() {
-            let day = cal.date(byAdding: .day, value: -(idx % 12), to: now) ?? now
-            context.insert(SocialExposureEntity(
-                dogID: doubaoID,
-                itemID: item.id,
-                date: day,
-                reaction: reactions[idx % reactions.count],
-                note: idx < 3 ? "状态自然，给小零食奖励" : nil
-            ))
-            context.insert(SocialExposureEntity(
-                dogID: migaoID,
-                itemID: item.id,
-                date: day,
-                reaction: .calm
-            ))
+            let count = idx < 16 ? 3 : 2
+            for rep in 0..<count {
+                let day = cal.date(byAdding: .day, value: -((idx + rep * 3) % 18 + 1), to: now) ?? now
+                context.insert(SocialExposureEntity(
+                    dogID: doubaoID,
+                    itemID: item.id,
+                    date: day,
+                    reaction: reactions[(idx + rep) % reactions.count],
+                    note: (idx < 3 && rep == 0) ? "状态自然，给小零食奖励" : nil
+                ))
+            }
+        }
+        for (idx, item) in items.prefix(28).enumerated() {
+            for rep in 0..<3 {
+                let day = cal.date(byAdding: .day, value: -((idx + rep * 4) % 30 + 2), to: now) ?? now
+                context.insert(SocialExposureEntity(
+                    dogID: migaoID,
+                    itemID: item.id,
+                    date: day,
+                    reaction: .calm
+                ))
+            }
         }
 
         _ = PersistenceHelper.save(context, source: "StoreDemoFixtureLoader")
 
-        // 8. 若指定 `--demo-screen=activeWalk`，注入进行中的深圳湾海岸实况遛狗
+        // 8. 若指定 `--demo-screen=activeWalk`，注入进行中的深圳人才公园实况环湖遛狗
         if requestedScreen == "activeWalk" {
             populateLiveActiveWalkDemo(dogID: migaoID, dogName: "米糕", now: now)
         }
@@ -408,22 +465,22 @@ enum StoreDemoFixtureLoader {
     private static func populateLiveActiveWalkDemo(dogID: UUID, dogName: String, now: Date) {
         let session = WalkSessionManager.shared
         let start = now.addingTimeInterval(-18 * 60 - 42)
-        let points = makeScenicLoopTrack(
-            centerLat: 22.5174,
-            centerLon: 113.9410,
-            radiusMeters: 175,
-            startDate: start,
+        // 沿深圳人才公园凉亭 -> 风帆塔 -> 湖泊碧道 -> 人才功勋墙 -> 百杰山 -> 无忧广场的真实湖畔绿道（约 1.44 km）
+        let activeWaypoints = Array(Self.talentLoopWGS[2...21])
+        let points = makePathTrack(
+            waypoints: activeWaypoints,
             durationSeconds: 1122,
-            count: 34,
-            arcFraction: 0.72
+            targetCount: 42,
+            jitterSeed: 0
         )
+        let actualDistance = Self.polylineDistanceMeters(points)
         let walkID = UUID()
         session.isRecording = true
         session.isPaused = false
         session.activeWalkID = walkID
         session.activeStartDate = start
         session.activeElapsedSeconds = 1122
-        session.activeDistanceMeters = 1385
+        session.activeDistanceMeters = actualDistance
         session.activeSource = .watch
         session.activeDogIDs = [dogID]
         session.activeDogName = dogName
@@ -437,17 +494,17 @@ enum StoreDemoFixtureLoader {
             WalkEventDTO(
                 walkID: walkID,
                 type: .pee,
-                timestamp: start.addingTimeInterval(points[8].timestampOffsetSeconds),
-                latitude: points[8].latitude,
-                longitude: points[8].longitude,
+                timestamp: start.addingTimeInterval(points[9].timestampOffsetSeconds),
+                latitude: points[9].latitude,
+                longitude: points[9].longitude,
                 dogID: dogID
             ),
             WalkEventDTO(
                 walkID: walkID,
                 type: .poop,
-                timestamp: start.addingTimeInterval(points[18].timestampOffsetSeconds),
-                latitude: points[18].latitude,
-                longitude: points[18].longitude,
+                timestamp: start.addingTimeInterval(points[22].timestampOffsetSeconds),
+                latitude: points[22].latitude,
+                longitude: points[22].longitude,
                 stoolScore: 2,
                 dogID: dogID,
                 note: "理想成型"
@@ -455,9 +512,9 @@ enum StoreDemoFixtureLoader {
             WalkEventDTO(
                 walkID: walkID,
                 type: .social,
-                timestamp: start.addingTimeInterval(points[26].timestampOffsetSeconds),
-                latitude: points[26].latitude,
-                longitude: points[26].longitude,
+                timestamp: start.addingTimeInterval(points[33].timestampOffsetSeconds),
+                latitude: points[33].latitude,
+                longitude: points[33].longitude,
                 dogID: dogID,
                 reaction: .curious,
                 note: "遇到拉布拉多"
@@ -466,33 +523,131 @@ enum StoreDemoFixtureLoader {
         session.shouldPresentActiveWalk = true
     }
 
-    /// 生成平滑自然的公园散步闭环/半环 WGS-84 GPS 轨迹点。
-    private static func makeScenicLoopTrack(
-        centerLat: Double,
-        centerLon: Double,
-        radiusMeters: Double,
-        startDate: Date,
+    // MARK: - 真实公园步道与海岸绿道 WGS-84 基准折线（经高德/Apple Maps 底图实测贴合，绝不入水穿楼）
+
+    /// 深圳人才公园环湖步道（求贤阁 -> 风帆塔 -> 湖泊碧道 -> 人才功勋墙 -> 百杰山 -> 无忧广场 -> 人才星光桥 -> 派桥 -> 求贤阁）
+    private static let talentLoopWGS: [(Double, Double)] = [
+        (22.511523, 113.939829), (22.512223, 113.939929), (22.512822, 113.940429),
+        (22.513521, 113.941028), (22.514020, 113.941327), (22.514620, 113.941527),
+        (22.515319, 113.941727), (22.516019, 113.942027), (22.516418, 113.942526),
+        (22.516617, 113.943125), (22.516516, 113.943724), (22.516615, 113.944224),
+        (22.517114, 113.944424), (22.517914, 113.944923), (22.518412, 113.945522),
+        (22.518411, 113.946221), (22.518110, 113.946820), (22.517509, 113.947120),
+        (22.516709, 113.947320), (22.515809, 113.947120), (22.515010, 113.946920),
+        (22.514410, 113.946621), (22.514111, 113.946321), (22.513211, 113.946122),
+        (22.512312, 113.945922), (22.511613, 113.945323), (22.510914, 113.944823),
+        (22.510415, 113.944324), (22.510616, 113.943725), (22.510417, 113.943026),
+        (22.510119, 113.942127), (22.510120, 113.941328), (22.510522, 113.940429),
+        (22.511023, 113.939829), (22.511523, 113.939829)
+    ]
+
+    /// 深圳湾公园海滨绿道（流花山公园 -> 后海二桥绿道 -> 观鸟点B -> 小沙山 -> 迷你小沙滩 -> 北湾鹭港）
+    private static let szBayNorthWGS: [(Double, Double)] = [
+        (22.514006, 113.949017), (22.514705, 113.949517), (22.515605, 113.949517),
+        (22.516305, 113.949117), (22.516606, 113.948618), (22.517507, 113.948418),
+        (22.518205, 113.949117), (22.519205, 113.949217), (22.520106, 113.948917),
+        (22.521006, 113.948817), (22.521805, 113.949217), (22.522404, 113.949916),
+        (22.522502, 113.950814), (22.522300, 113.951613), (22.522498, 113.952512),
+        (22.522696, 113.953510), (22.522292, 113.955107), (22.521889, 113.956705),
+        (22.522086, 113.957903)
+    ]
+
+    /// 香蜜公园花蜜湖-玫瑰园-下沙纪念园环线步道
+    private static let xiangmiWGS: [(Double, Double)] = [
+        (22.549517, 114.016763), (22.549714, 114.017561), (22.550113, 114.018060),
+        (22.549512, 114.018459), (22.549011, 114.018758), (22.548411, 114.018559),
+        (22.547911, 114.018858), (22.547410, 114.019157), (22.546911, 114.018758),
+        (22.547213, 114.018160), (22.546914, 114.017661), (22.547216, 114.016963),
+        (22.547617, 114.016663), (22.548016, 114.016963), (22.548315, 114.017362),
+        (22.548915, 114.017262), (22.549517, 114.016763)
+    ]
+
+    /// 前海桂湾公园两岸骑行与步行绿道
+    private static let qianhaiWGS: [(Double, Double)] = [
+        (22.524953, 113.895230), (22.525653, 113.894329), (22.526153, 113.893528),
+        (22.526853, 113.892828), (22.527552, 113.892027), (22.528052, 113.891126),
+        (22.528551, 113.890224), (22.529251, 113.889323), (22.530051, 113.889724),
+        (22.529951, 113.890725), (22.529452, 113.891726), (22.528453, 113.893228),
+        (22.527753, 113.894429), (22.526853, 113.895330)
+    ]
+
+    /// 莲花山公园雨林溪谷-清风道-漾日湖东岸步道
+    private static let lianhuaWGS: [(Double, Double)] = [
+        (22.552616, 114.057985), (22.553516, 114.058385), (22.554215, 114.058684),
+        (22.554915, 114.058485), (22.554713, 114.059583), (22.554511, 114.060882),
+        (22.554110, 114.061781), (22.553310, 114.061881), (22.552610, 114.061581),
+        (22.552211, 114.060882), (22.552413, 114.059883), (22.552615, 114.058984),
+        (22.552616, 114.057985)
+    ]
+
+    /// 惠州双月湾西侧海岸绿带步道与东侧内湾滨海路
+    private static let shuangyueBeachWGS: [(Double, Double)] = [
+        (22.595230, 114.879207), (22.594531, 114.880007), (22.593732, 114.880908),
+        (22.593033, 114.881809), (22.592234, 114.882810), (22.591434, 114.883710),
+        (22.590535, 114.884611), (22.589636, 114.885412), (22.588936, 114.886212)
+    ]
+    private static let shuangyueRoadWGS: [(Double, Double)] = [
+        (22.596832, 114.881208), (22.596033, 114.882509), (22.595334, 114.883710),
+        (22.594635, 114.884911), (22.593736, 114.886012), (22.592836, 114.886812),
+        (22.591937, 114.887613), (22.591037, 114.886712), (22.590236, 114.885912)
+    ]
+
+    /// 沿真实步道折线按弧长均匀重采样，加入不超过 1.2m 的自然步行 GPS 微起伏（不偏离绿道）。
+    private static func makePathTrack(
+        waypoints: [(Double, Double)],
         durationSeconds: TimeInterval,
-        count: Int,
-        arcFraction: Double = 0.96
+        targetCount: Int,
+        jitterSeed: Int
     ) -> [RoutePoint] {
-        let metersPerLat = 111_132.0
-        let metersPerLon = 111_320.0 * cos(centerLat * .pi / 180.0)
+        guard waypoints.count >= 2 else { return [] }
+        var cumDist: [Double] = [0]
+        for i in 1..<waypoints.count {
+            let a = GeoCoordinate(latitude: waypoints[i - 1].0, longitude: waypoints[i - 1].1)
+            let b = GeoCoordinate(latitude: waypoints[i].0, longitude: waypoints[i].1)
+            cumDist.append(cumDist[i - 1] + GeoMath.distanceMeters(from: a, to: b))
+        }
+        let total = max(1.0, cumDist.last ?? 1.0)
+        let count = max(waypoints.count, targetCount)
         var result: [RoutePoint] = []
         result.reserveCapacity(count)
 
         for i in 0..<count {
-            let t = Double(i) / Double(max(1, count - 1))
-            let theta = t * (2.0 * .pi * arcFraction) - .pi * 0.35
-            let wobble = 1.0 + 0.14 * sin(theta * 3.0) + 0.08 * cos(theta * 2.0)
-            let dx = radiusMeters * wobble * cos(theta)
-            let dy = radiusMeters * 0.68 * wobble * sin(theta)
-            let lat = centerLat + dy / metersPerLat
-            let lon = centerLon + dx / metersPerLon
-            let offset = durationSeconds * t
-            result.append(RoutePoint(timestampOffsetSeconds: offset, latitude: lat, longitude: lon, horizontalAccuracy: 5.0))
+            let frac = Double(i) / Double(count - 1)
+            let targetD = total * frac
+            var seg = 0
+            while seg + 1 < cumDist.count - 1 && cumDist[seg + 1] < targetD {
+                seg += 1
+            }
+            let segLen = max(0.001, cumDist[seg + 1] - cumDist[seg])
+            let u = min(1.0, max(0.0, (targetD - cumDist[seg]) / segLen))
+            let baseLat = waypoints[seg].0 + (waypoints[seg + 1].0 - waypoints[seg].0) * u
+            let baseLon = waypoints[seg].1 + (waypoints[seg + 1].1 - waypoints[seg].1) * u
+
+            // 首尾锚定在原路径点，中段保留 ±1.2 米真实 GPS 采样微波动
+            let edgeFade = sin(.pi * frac)
+            let phase = Double(i) * 1.17 + Double(jitterSeed) * 2.31
+            let dLat = (jitterSeed == 0 ? 0.0 : sin(phase) * 0.000011 * edgeFade)
+            let dLon = (jitterSeed == 0 ? 0.0 : cos(phase * 1.23) * 0.000012 * edgeFade)
+
+            result.append(RoutePoint(
+                timestampOffsetSeconds: durationSeconds * frac,
+                latitude: baseLat + dLat,
+                longitude: baseLon + dLon,
+                horizontalAccuracy: 4.5
+            ))
         }
         return result
+    }
+
+    private static func polylineDistanceMeters(_ points: [RoutePoint]) -> Double {
+        guard points.count >= 2 else { return 0 }
+        var total = 0.0
+        for i in 1..<points.count {
+            let a = GeoCoordinate(latitude: points[i - 1].latitude, longitude: points[i - 1].longitude)
+            let b = GeoCoordinate(latitude: points[i].latitude, longitude: points[i].longitude)
+            total += GeoMath.distanceMeters(from: a, to: b)
+        }
+        return total
     }
 
     /// 用原生 CoreGraphics 绘制可爱极简矢量犬只头像，避免截图里出现空白占位图。

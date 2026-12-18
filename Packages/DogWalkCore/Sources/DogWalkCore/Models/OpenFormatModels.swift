@@ -54,6 +54,7 @@ public enum WalkSource: String, Codable, CaseIterable, Sendable {
     case phone
     case importFile = "import"
     case healthKit = "healthkit"
+    case collar = "collar"
 
     public var displayName: String {
         switch self {
@@ -61,6 +62,7 @@ public enum WalkSource: String, Codable, CaseIterable, Sendable {
         case .phone: "iPhone"
         case .importFile: "文件导入"
         case .healthKit: "Apple 健康"
+        case .collar: "项圈离线"
         }
     }
 }
@@ -291,6 +293,8 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
     public var endDate: Date
     public var activeSeconds: Int
     public var distanceMeters: Double
+    public var stepCount: Int?
+    public var estimatedDistance: Bool?
     public var averageHeartRate: Double?
     public var source: WalkSource
     public var walkerID: UUID?
@@ -308,6 +312,43 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
     public var inlinePhotosBase64: [String]?
     public var inlinePhotoMediaPaths: [String]?
     public var updatedAt: Date
+    public var dogPoints: [RoutePoint]?
+    public var dogDistanceMeters: Double?
+    public var dogActivity: DogCollarActivityMetrics?
+    // A control intent is not evidence that collar data was imported.
+    public var watchCollarDevice: String?
+    public var collarSessionID: UInt32?
+
+    private enum CodingKeys: String, CodingKey {
+        case schemaVersion
+        case id
+        case startDate
+        case endDate
+        case activeSeconds
+        case distanceMeters
+        case stepCount, estimatedDistance
+        case averageHeartRate
+        case source
+        case walkerID
+        case walkerName
+        case hkWorkoutID
+        case dogIDs
+        case tripID
+        case placeName
+        case cityName
+        case note
+        case events
+        case points
+        case bounds
+        case photoAssetIDs
+        case inlinePhotosBase64
+        case inlinePhotoMediaPaths
+        case updatedAt
+        case dogPoints
+        case dogDistanceMeters
+        case dogActivity
+        case watchCollarDevice, collarSessionID
+    }
 
     public init(
         schemaVersion: String = DogWalkSchema.version,
@@ -316,6 +357,8 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         endDate: Date,
         activeSeconds: Int,
         distanceMeters: Double,
+        stepCount: Int? = nil,
+        estimatedDistance: Bool? = nil,
         averageHeartRate: Double? = nil,
         source: WalkSource,
         walkerID: UUID? = nil,
@@ -332,7 +375,11 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         photoAssetIDs: [String]? = nil,
         inlinePhotosBase64: [String]? = nil,
         inlinePhotoMediaPaths: [String]? = nil,
-        updatedAt: Date = .now
+        updatedAt: Date = .now,
+        dogPoints: [RoutePoint]? = nil,
+        dogDistanceMeters: Double? = nil,
+        dogActivity: DogCollarActivityMetrics? = nil,
+        collarSessionID: UInt32? = nil
     ) {
         self.schemaVersion = schemaVersion
         self.id = id
@@ -340,6 +387,8 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         self.endDate = endDate
         self.activeSeconds = activeSeconds
         self.distanceMeters = distanceMeters
+        self.stepCount = stepCount
+        self.estimatedDistance = estimatedDistance
         self.averageHeartRate = averageHeartRate
         self.source = source
         self.walkerID = walkerID
@@ -357,6 +406,44 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         self.inlinePhotosBase64 = inlinePhotosBase64
         self.inlinePhotoMediaPaths = inlinePhotoMediaPaths
         self.updatedAt = updatedAt
+        self.dogPoints = dogPoints
+        self.dogDistanceMeters = dogDistanceMeters
+        self.dogActivity = dogActivity
+        self.collarSessionID = collarSessionID
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.schemaVersion = try c.decodeIfPresent(String.self, forKey: .schemaVersion) ?? DogWalkSchema.version
+        self.id = try c.decode(UUID.self, forKey: .id)
+        self.startDate = try c.decode(Date.self, forKey: .startDate)
+        self.endDate = try c.decode(Date.self, forKey: .endDate)
+        self.activeSeconds = try c.decode(Int.self, forKey: .activeSeconds)
+        self.distanceMeters = try c.decode(Double.self, forKey: .distanceMeters)
+        self.stepCount = try c.decodeIfPresent(Int.self, forKey: .stepCount)
+        self.estimatedDistance = try c.decodeIfPresent(Bool.self, forKey: .estimatedDistance)
+        self.averageHeartRate = try c.decodeIfPresent(Double.self, forKey: .averageHeartRate)
+        self.source = try c.decode(WalkSource.self, forKey: .source)
+        self.walkerID = try c.decodeIfPresent(UUID.self, forKey: .walkerID)
+        self.walkerName = try c.decodeIfPresent(String.self, forKey: .walkerName) ?? "我"
+        self.hkWorkoutID = try c.decodeIfPresent(UUID.self, forKey: .hkWorkoutID)
+        self.dogIDs = try c.decodeIfPresent([UUID].self, forKey: .dogIDs) ?? []
+        self.tripID = try c.decodeIfPresent(UUID.self, forKey: .tripID)
+        self.placeName = try c.decodeIfPresent(String.self, forKey: .placeName)
+        self.cityName = try c.decodeIfPresent(String.self, forKey: .cityName)
+        self.note = try c.decodeIfPresent(String.self, forKey: .note)
+        self.events = try c.decodeIfPresent([WalkEventDTO].self, forKey: .events) ?? []
+        self.points = try c.decodeIfPresent([RoutePoint].self, forKey: .points) ?? []
+        self.bounds = try c.decodeIfPresent(GeoBounds.self, forKey: .bounds)
+        self.photoAssetIDs = try c.decodeIfPresent([String].self, forKey: .photoAssetIDs)
+        self.inlinePhotosBase64 = try c.decodeIfPresent([String].self, forKey: .inlinePhotosBase64)
+        self.inlinePhotoMediaPaths = try c.decodeIfPresent([String].self, forKey: .inlinePhotoMediaPaths)
+        self.updatedAt = try c.decodeIfPresent(Date.self, forKey: .updatedAt) ?? self.endDate
+        self.dogPoints = try c.decodeIfPresent([RoutePoint].self, forKey: .dogPoints)
+        self.dogDistanceMeters = try c.decodeIfPresent(Double.self, forKey: .dogDistanceMeters)
+        self.dogActivity = try c.decodeIfPresent(DogCollarActivityMetrics.self, forKey: .dogActivity)
+        self.watchCollarDevice = try c.decodeIfPresent(String.self, forKey: .watchCollarDevice)
+        self.collarSessionID = try c.decodeIfPresent(UInt32.self, forKey: .collarSessionID)
     }
 
     public var durationMinutes: Double {

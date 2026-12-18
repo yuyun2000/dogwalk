@@ -24,6 +24,18 @@ public struct MirrorWalkLivePayload: Codable, Sendable {
         case logEvent
     }
 
+    /// Absent on older watches. Never start companion GPS from a stale state.
+    public var stepCount: Int?
+    public var estimatedDistance: Bool?
+    public var discarded: Bool?
+    public var sportRecording: Bool?
+    public var sentAt: Date?
+    // ISO-8601 export rounds dates to seconds. Retain sub-second alignment for sport fixes.
+    public var sportStartEpoch: Double?
+    public var sportSignalEpoch: Double?
+    public var sportBreaks: [Double]?
+    public var watchFamily: String?
+    public var watchCollarDevice: String?
     public var kind: Kind
     public var walkID: UUID?
     public var state: String?

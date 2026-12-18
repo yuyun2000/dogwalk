@@ -128,7 +128,7 @@ enum TransferImportExportService {
             let exposureDTOs: [SocialExposureDTO]
             let eventsByWalk: [UUID: [WalkEventDTO]]
             let standaloneEvents: [WalkEventDTO]
-            let localHealthLinkMap: [UUID: (hkWorkoutID: UUID?, averageHeartRate: Double?)]
+            let localHealthLinkMap: [UUID: (hkWorkoutID: UUID?, averageHeartRate: Double?, stepCount: Int?, estimatedDistance: Bool?)]
             let localHealthWalkDTOs: [WalkRecordDTO]
             let walkRefs: [WalkExportRef]
             let tripRefs: [TripExportRef]
@@ -163,7 +163,7 @@ enum TransferImportExportService {
                 standaloneEvents = events.filter { $0.walkID == nil }.map { $0.toDTO() }
 
                 let links = LocalHealthBoundary.linksByWalkID(in: metaCtx)
-                localHealthLinkMap = links.mapValues { ($0.hkWorkoutID, $0.averageHeartRate) }
+                localHealthLinkMap = links.mapValues { ($0.hkWorkoutID, $0.averageHeartRate, $0.stepCount, $0.estimatedDistance) }
 
                 let localWalks = try metaCtx.fetch(FetchDescriptor<LocalHealthWalkEntity>())
                 localHealthWalkDTOs = localWalks.map { lw in
@@ -311,12 +311,14 @@ enum TransferImportExportService {
                     ctx.autosaveEnabled = false
                     guard let walk = ctx.model(for: ref.persistentID) as? WalkEntity else { return nil }
                     let link = localHealthLinkMap[walk.id]
+                    let dogPts = walk.dogRoutePoints
                     return WalkRecordDTO(
                         id: walk.id,
                         startDate: walk.startDate,
                         endDate: walk.endDate,
                         activeSeconds: walk.activeSeconds,
                         distanceMeters: walk.distanceMeters,
+                        stepCount: link?.stepCount, estimatedDistance: link?.estimatedDistance,
                         averageHeartRate: link?.averageHeartRate ?? walk.averageHeartRate,
                         source: walk.source,
                         walkerID: walk.walkerID,
@@ -333,7 +335,11 @@ enum TransferImportExportService {
                         photoAssetIDs: includeMedia && !walk.photoAssetIDs.isEmpty ? walk.photoAssetIDs : nil,
                         inlinePhotosBase64: nil,
                         inlinePhotoMediaPaths: mediaPaths.isEmpty ? nil : mediaPaths,
-                        updatedAt: walk.updatedAt
+                        updatedAt: walk.updatedAt,
+                        dogPoints: dogPts.isEmpty ? nil : dogPts,
+                        dogDistanceMeters: walk.dogDistanceMeters,
+                        dogActivity: walk.dogActivity,
+                        collarSessionID: walk.collarSessionIDValue
                     )
                 }
                 if let dto {
@@ -499,6 +505,8 @@ enum TransferImportExportService {
             }
             var dto = walk.toDTO(events: eventsByWalk[walk.id] ?? [], includeMedia: includeMedia, photoDatas: photos)
             if let link = localHealthLinks[walk.id] {
+                dto.stepCount = link.stepCount
+                dto.estimatedDistance = link.estimatedDistance
                 dto.averageHeartRate = link.averageHeartRate ?? dto.averageHeartRate
                 dto.hkWorkoutID = link.hkWorkoutID ?? dto.hkWorkoutID
             }
@@ -1031,7 +1039,8 @@ enum TransferImportExportService {
                     .intersection(preview.recoverableHealthLinkIDs)
                 for walk in envelope.walks where eligible.contains(walk.id) {
                     ctx.insert(LocalHealthLinkEntity(
-                        walkID: walk.id, hkWorkoutID: walk.hkWorkoutID, averageHeartRate: walk.averageHeartRate
+                        walkID: walk.id, hkWorkoutID: walk.hkWorkoutID, averageHeartRate: walk.averageHeartRate,
+                        stepCount: walk.stepCount, estimatedDistance: walk.estimatedDistance
                     ))
                 }
                 try Task.checkCancellation()
@@ -1085,6 +1094,7 @@ enum TransferImportExportService {
         overrideWalker: WalkerEntity?,
         restoreSettings: Bool = false,
         forceImportTimeOverlaps: Bool = false,
+        mergeWatchWithCollar: Bool = false,
         context: ModelContext
     ) throws -> [UUID] {
         // 1. 恢复或合并狗狗档案（含压缩头像）
@@ -1148,16 +1158,32 @@ enum TransferImportExportService {
         })
 
         var importedWalkIDs: [UUID] = []
-        for walk in envelope.walks {
-            if let dup = DeduplicationEngine.findDuplicate(for: walk, against: fingerprints, checkTimeOverlap: !envelope.isBackupArchive) {
+        var upgradedIDs: [UUID: UUID] = [:]
+        for var walk in envelope.walks {
+            var upgrade: WalkEntity?
+            let merging = mergeWatchWithCollar && walk.source == .watch && !envelope.isBackupArchive
+            if merging {
+                let standalone = walksByID.values.filter { $0.source == .collar }.map {
+                    CollarWalkCandidate(id: $0.id, startDate: $0.startDate, endDate: $0.endDate,
+                                        dogIDs: $0.dogIDs, collarSessionID: $0.collarSessionIDValue)
+                }
+                if let id = CollarWalkMatcher.standaloneTarget(walk: walk, candidates: standalone) {
+                    upgrade = walksByID[id]
+                }
+            }
+            if let dup = DeduplicationEngine.findDuplicate(for: walk, against: fingerprints,
+                checkTimeOverlap: !envelope.isBackupArchive && upgrade == nil) {
                 switch dup {
                 case .exactID, .exactHealthKitID:
                     continue
-                case .timeOverlap:
-                    if !forceImportTimeOverlaps {
-                        continue
-                    }
+                case .timeOverlap(let id, _):
+                    if !forceImportTimeOverlaps && !(merging && walksByID[id]?.source == .collar) { continue }
                 }
+            }
+            if let upgrade {
+                // Preserve the existing record's edits, photos, trips and local health links.
+                upgradedIDs[walk.id] = upgrade.id
+                walk.id = upgrade.id
             }
 
             let dogIDs = (overrideDogIDs?.isEmpty == false ? overrideDogIDs! : walk.dogIDs)
@@ -1181,6 +1207,7 @@ enum TransferImportExportService {
             if let insertedWalk = insertWalkRecord(
                 walk,
                 photoCount: savedPhotoCount,
+                upgrade: upgrade,
                 envelope: envelope,
                 overrideDogIDs: overrideDogIDs,
                 overrideWalkerID: overrideWalker?.id,
@@ -1277,7 +1304,7 @@ enum TransferImportExportService {
                 itemID: exp.itemID,
                 date: exp.date,
                 reaction: exp.reaction,
-                walkID: exp.walkID,
+                walkID: exp.walkID.map { upgradedIDs[$0] ?? $0 },
                 note: exp.note
             ))
         }
@@ -1297,7 +1324,7 @@ enum TransferImportExportService {
     private static func missingHealthLinkIDs(in envelope: DogWalkTransferEnvelope, context: ModelContext) throws -> Set<UUID> {
         guard envelope.isFullBackup == true else { return [] }
         let candidates = envelope.walks.filter {
-            ($0.source == .watch || $0.source == .phone) && ($0.hkWorkoutID != nil || $0.averageHeartRate != nil)
+            ($0.source == .watch || $0.source == .phone) && ($0.hkWorkoutID != nil || $0.averageHeartRate != nil || $0.stepCount != nil)
         }
         guard !candidates.isEmpty else { return [] }
         let existing = try context.fetch(FetchDescriptor<WalkEntity>())
@@ -1376,6 +1403,7 @@ enum TransferImportExportService {
     private static func insertWalkRecord(
         _ walk: WalkRecordDTO,
         photoCount: Int,
+        upgrade: WalkEntity? = nil,
         envelope: DogWalkTransferEnvelope,
         overrideDogIDs: [UUID]?,
         overrideWalkerID: UUID?,
@@ -1391,7 +1419,25 @@ enum TransferImportExportService {
 
         var insertedCloudWalk: WalkEntity? = nil
 
-        if walk.source == .healthKit {
+        if let entity = upgrade {
+            entity.startDate = walk.startDate
+            entity.endDate = walk.endDate
+            entity.activeSeconds = walk.activeSeconds
+            entity.distanceMeters = walk.distanceMeters
+            entity.source = .watch
+            entity.dogIDs = entity.dogIDs + dogIDs.filter { !entity.dogIDs.contains($0) }
+            entity.updateRoute(walk.points)
+            entity.placeName = entity.placeName ?? walk.placeName
+            entity.cityName = entity.cityName ?? walk.cityName
+            entity.note = entity.note ?? walk.note
+            entity.updatedAt = .now
+            insertedCloudWalk = entity
+            if walk.averageHeartRate != nil || walk.hkWorkoutID != nil || walk.stepCount != nil {
+                LocalHealthBoundary.upsertLink(walkID: entity.id, hkWorkoutID: walk.hkWorkoutID,
+                                               averageHeartRate: walk.averageHeartRate, stepCount: walk.stepCount,
+                                               estimatedDistance: walk.estimatedDistance, in: context)
+            }
+        } else if walk.source == .healthKit {
             // 严守 App Store Guideline 5.1.3(i)：Apple 健康补录记录绝不写入 CloudKit 同步库。
             let localWalk = LocalHealthWalkEntity(
                 id: walk.id,
@@ -1432,17 +1478,22 @@ enum TransferImportExportService {
                 photoAssetIDs: walk.photoAssetIDs ?? [],
                 inlinePhotoDatas: [],
                 points: walk.points,
+                dogPoints: walk.dogPoints,
+                dogDistanceMeters: walk.dogDistanceMeters,
+                dogActivity: walk.dogActivity,
+                collarSessionID: walk.collarSessionID,
                 updatedAt: walk.updatedAt
             )
             entity.photoCount = photoCount
             context.insert(entity)
             insertedCloudWalk = entity
 
-            if walk.averageHeartRate != nil || walk.hkWorkoutID != nil {
+            if walk.averageHeartRate != nil || walk.hkWorkoutID != nil || walk.stepCount != nil {
                 LocalHealthBoundary.upsertLink(
                     walkID: walk.id,
                     hkWorkoutID: walk.hkWorkoutID,
                     averageHeartRate: walk.averageHeartRate,
+                    stepCount: walk.stepCount, estimatedDistance: walk.estimatedDistance,
                     in: context
                 )
             }

@@ -4,7 +4,8 @@ import SwiftData
 import SwiftUI
 
 private struct CachedWalkPolyline: Identifiable {
-    let id: UUID
+    let id = UUID()
+    let highlighted: Bool
     let coords: [CLLocationCoordinate2D]
 }
 
@@ -25,7 +26,21 @@ struct FootprintsAndTripsView: View {
 
     @State private var mode: Mode = .footprints
     @State private var camera: MapCameraPosition = .automatic
-    @State private var hasAppliedInitialCamera = false
+    @Query(sort: \DogEntity.name) private var dogs: [DogEntity]
+    @State private var period = FootprintPeriod.latest
+    @State private var dogID: UUID?
+    @State private var coverageMode = false
+    @State private var showDates = false
+    @State private var singleDay = false
+    @State private var chooseTime = false
+    @State private var from = Date.now
+    @State private var through = Date.now
+    @State private var visibleMapWidth = 0.0
+    @State private var cells: [FootprintCoverage.Cell] = []
+    @State private var matches = 0
+    @State private var recentDate: Date?
+    @State private var drawn = 0
+    @State private var collarCount = 0
     @State private var locating = false
     @State private var nearbyCoordinate: CLLocationCoordinate2D?
     @State private var locationMessage: String?
@@ -47,10 +62,12 @@ struct FootprintsAndTripsView: View {
     }
 
     private var refreshKey: String {
-        let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
-        let latestLocal = localHealthWalks.first?.updatedAt.timeIntervalSince1970 ?? 0
-        let latestTrip = trips.first?.updatedAt.timeIntervalSince1970 ?? 0
-        return "\(walks.count)-\(latestWalk)-\(localHealthWalks.count)-\(latestLocal)-\(trips.count)-\(latestTrip)-\(homeCoordKey)-\(settings.tripDistanceThresholdKm)"
+        var hash = Hasher()
+        for w in walks { hash.combine(w.id); hash.combine(w.updatedAt) }
+        for w in localHealthWalks { hash.combine(w.id); hash.combine(w.updatedAt) }
+        hash.combine(period)
+        hash.combine(dogID)
+        return "\(hash.finalize())-\(trips.count)-\(trips.first?.updatedAt.timeIntervalSince1970 ?? 0)-\(homeCoordKey)-\(settings.tripDistanceThresholdKm)"
     }
 
     var embedded = false
@@ -104,8 +121,10 @@ struct FootprintsAndTripsView: View {
         .task(id: refreshKey) {
             // 地图和统计可展示本机健康补录，写入同步库的旅行不能引用这些记录。
             let tripWalks = walks.filter { $0.source != .healthKit }.map { $0.toSummaryDTO() }
-            let summaries = tripWalks + localHealthWalks.map { $0.toSummaryDTO() }
-            cachedClusters = PlaceClusterEngine.cluster(walks: summaries)
+            let summaries = period.select(tripWalks + localHealthWalks.map { $0.toSummaryDTO() }, dogID: dogID)
+            matches = summaries.count
+            recentDate = summaries.first?.startDate
+            cachedClusters = timeWindow ? [] : PlaceClusterEngine.cluster(walks: summaries)
             cachedCityCount = Set(summaries.compactMap(\.cityName).filter { !$0.isEmpty }).count
             cachedDistanceMeters = summaries.reduce(0.0) { $0 + $1.distanceMeters }
             cachedTripSuggestions = PlaceClusterEngine.detectTripSuggestions(
@@ -114,35 +133,163 @@ struct FootprintsAndTripsView: View {
                 homeCenter: settings.homeCoordinate,
                 thresholdKm: settings.tripDistanceThresholdKm
             )
-            // 仅对最近 60 条含轨迹的记录按每条 ≤80 点降采样用于总览叠加，避免上千条轨迹卡死 MapKit
+            let cloud = Dictionary(walks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let local = Dictionary(localHealthWalks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             var lines: [CachedWalkPolyline] = []
-            for walk in walks where walk.hasRoute {
-                let sampled = GeoMath.downsample(points: walk.routePoints, maxPoints: 80)
-                if sampled.count > 1 {
-                    lines.append(CachedWalkPolyline(
-                        id: walk.id,
-                        coords: sampled.map(\.mapDisplayCoordinate)
-                    ))
-                }
-                if lines.count >= 60 { break }
-            }
-            if lines.count < 60 {
-                for localWalk in localHealthWalks where localWalk.hasRoute {
-                    let sampled = GeoMath.downsample(points: localWalk.routePoints, maxPoints: 80)
-                    if sampled.count > 1 {
-                        lines.append(CachedWalkPolyline(
-                            id: localWalk.id,
-                            coords: sampled.map(\.mapDisplayCoordinate)
-                        ))
+            var coverage = FootprintCoverage()
+            var count = 0
+            var collars = 0
+            for summary in summaries {
+                guard !Task.isCancelled else { return }
+                // With multiple dogs the legacy record cannot identify which one wore the collar.
+                let canUseCollar = dogID == nil || summary.dogIDs.count == 1
+                let dogParts = canUseCollar ? FootprintMap.segments(period.visiblePoints(cloud[summary.id]?.dogRoutePoints ?? [], start: summary.startDate), speedLimit: 18) : []
+                let parts = dogParts.isEmpty
+                    ? FootprintMap.segments(period.visiblePoints(cloud[summary.id]?.routePoints ?? local[summary.id]?.routePoints ?? [], start: summary.startDate))
+                    : dogParts
+                if !dogParts.isEmpty { collars += 1 }
+                guard !parts.isEmpty else { continue }
+                coverage.addWalk(parts)
+                if count < 60 {
+                    for part in parts {
+                        let sampled = GeoMath.downsample(points: part, maxPoints: 180)
+                        lines.append(CachedWalkPolyline(highlighted: count == 0, coords: sampled.map(\.mapDisplayCoordinate)))
                     }
-                    if lines.count >= 60 { break }
+                }
+                count += 1
+                if count.isMultiple(of: 8) { await Task.yield() }
+            }
+            guard !Task.isCancelled else { return }
+            drawn = count
+            collarCount = collars
+            cells = coverage.cells
+            cachedPolylines = lines.reversed()
+            applyOverviewCamera()
+        }
+        .onChange(of: coverageMode) { applyOverviewCamera() }
+        .sheet(isPresented: $showDates) {
+            NavigationStack {
+                Form {
+                    if !singleDay { Toggle("指定时间", isOn: $chooseTime) }
+                    DatePicker(singleDay ? "日期" : "开始", selection: $from, in: ...Date.now,
+                               displayedComponents: !singleDay && chooseTime ? [.date, .hourAndMinute] : .date)
+                    if !singleDay {
+                        DatePicker("结束", selection: $through, in: ...Date.now,
+                                   displayedComponents: chooseTime ? [.date, .hourAndMinute] : .date)
+                        Text(chooseTime ? "只画所选时段内的定位点，包含结束分钟。" : "按散步开始日期筛选，包含首尾两天。").font(.caption)
+                    }
+                }
+                .navigationTitle(singleDay ? "选择一天" : "选择日期范围")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) { Button("取消") { showDates = false } }
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("查看") {
+                            let a = min(from, through), b = max(from, through)
+                            if singleDay { period = .day(from) }
+                            else { period = chooseTime ? .minutes(a, b) : .range(a, b) }
+                            showDates = false
+                        }
+                    }
+                }
+            }.presentationDetents([.medium])
+        }
+    }
+
+    private var timeWindow: Bool {
+        if case .minutes = period { return true }
+        return false
+    }
+
+    private var periodTitle: String {
+        switch period {
+        case .latest: return recentDate.map { "最近一次 · " + ChineseFormat.shortMonthDay($0) } ?? "最近一次"
+        case .day(let d): return ChineseFormat.shortMonthDay(d)
+        case .recent(let n): return "近 \(n) 天"
+        case .range(let a, let b): return "\(ChineseFormat.shortMonthDay(a)) – \(ChineseFormat.shortMonthDay(b))"
+        case .minutes(let a, let b):
+            let end = Calendar.current.isDate(a, inSameDayAs: b) ? ChineseFormat.timeOnly(b) : ChineseFormat.dateTime(b)
+            return ChineseFormat.dateTime(a) + " – " + end
+        case .all: return "全部日期"
+        }
+    }
+
+    private var filters: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Menu {
+                    Button("最近一次") { period = .latest }
+                    Button("今天") { period = .day(.now) }
+                    Button("近 7 天") { period = .recent(7) }
+                    Button("近 30 天") { period = .recent(30) }
+                    Button("自定义日期或时段…") {
+                        if case .minutes(let a, let b) = period { from = a; through = b }
+                        else if case .range(let a, let b) = period { from = a; through = b }
+                        else {
+                            from = Calendar.current.startOfDay(for: recentDate ?? .now)
+                            through = min(Date.now, Calendar.current.date(byAdding: .day, value: 1, to: from)?.addingTimeInterval(-1) ?? .now)
+                        }
+                        chooseTime = timeWindow
+                        singleDay = false
+                        showDates = true
+                    }
+                    Button("全部日期") { period = .all }
+                } label: {
+                    Label(periodTitle, systemImage: "calendar.badge.clock")
+                }
+                Spacer()
+                Menu {
+                    Button("全部狗狗") { dogID = nil }
+                    ForEach(dogs) { dog in Button(dog.name) { dogID = dog.id } }
+                } label: {
+                    Label(dogs.first { $0.id == dogID }?.name ?? "全部狗狗", systemImage: "pawprint.fill")
                 }
             }
-            cachedPolylines = lines
-            if !hasAppliedInitialCamera {
-                applyDefaultCamera(animated: false)
+            .font(.subheadline.weight(.semibold)).foregroundStyle(palette.accent)
+            HStack {
+                Button {
+                    if case .day(let date) = period { from = date } else { from = recentDate ?? .now }
+                    singleDay = true
+                    showDates = true
+                } label: {
+                    Label("选择单日", systemImage: "calendar")
+                }.font(.subheadline.weight(.medium)).foregroundStyle(palette.accent)
+                Spacer()
+                Picker("图层", selection: $coverageMode) {
+                    Text("路线").tag(false)
+                    Text("活动范围").tag(true)
+                }.pickerStyle(.segmented).frame(maxWidth: 190)
             }
+            Text(caption)
+                .font(.caption).foregroundStyle(palette.secondaryText).frame(maxWidth: .infinity, alignment: .leading)
         }
+    }
+
+    // At city scale a 25 m cell can be smaller than one pixel. Show the busiest
+    // cell in each screen-sized bin, without adding overlapping visit counts.
+    private var overviewCells: [FootprintCoverage.Cell] {
+        let step = visibleMapWidth / 20
+        guard step > 0 else { return [] }
+        var seen = Set<String>()
+        return cells.prefix(800).filter { cell in
+            let point = MKMapPoint(cell.center.mapDisplayCoordinate)
+            return seen.insert("\(Int(point.x / step)):\(Int(point.y / step))").inserted
+        }
+    }
+
+    private var wideCoverage: Bool {
+        guard coverageMode, let first = cells.first else { return false }
+        return visibleMapWidth * MKMetersPerMapPointAtLatitude(first.center.latitude) > 3000
+    }
+
+    private var caption: String {
+        if matches == 0 { return "这段时间没有散步记录，试试更换日期或狗狗。" }
+        if drawn == 0 { return "\(matches) 次散步 · 没有足够的可靠定位点" }
+        let source = collarCount == 0 ? "按遛狗人轨迹估算" : (collarCount == drawn ? "项圈实测" : "项圈实测 \(collarCount) 次，其余按遛狗人估算")
+        if wideCoverage { return "\(matches) 次散步 · 常去区域，放大查看 25 米网格 · " + source }
+        if coverageMode { return "\(matches) 次散步 · \(source)，约 25 米一格，颜色越深到访次数越多" + (cells.count > 800 ? "（显示最常去的 800 格）" : "") }
+        let label = drawn > 60 ? "显示最近 60 条" : (drawn > 1 ? "深色为最近一次" : "已过滤低精度定位")
+        return "\(matches) 次散步 · \(label) · \(source)"
     }
 
     /// 浏览足迹只使用常住地或历史轨迹，不为初始视角申请定位。
@@ -151,7 +298,6 @@ struct FootprintsAndTripsView: View {
         let home = settings.homeCoordinate
         let recent = walks.lazy.compactMap { $0.geoBounds?.center }.first(where: \.isValid)
         guard let center = home?.isValid == true ? home : recent else { return }
-        hasAppliedInitialCamera = true
         focus(on: center.mapDisplayCoordinate, animated: animated)
     }
 
@@ -205,19 +351,15 @@ struct FootprintsAndTripsView: View {
 
     private func applyOverviewCamera() {
         clearSelection()
-        var coords: [CLLocationCoordinate2D] = cachedClusters.compactMap { place in
-            place.centroid?.mapDisplayCoordinate
-        }
-        if let home = settings.homeCoordinate, home.isValid {
-            coords.append(home.mapDisplayCoordinate)
-        }
+        var coords = coverageMode ? cells.prefix(800).map { $0.center.mapDisplayCoordinate } : cachedPolylines.flatMap(\.coords)
+        if coords.isEmpty { coords = cachedClusters.compactMap { $0.centroid?.mapDisplayCoordinate } }
         guard !coords.isEmpty else {
             applyDefaultCamera(animated: true)
             return
         }
         if coords.count == 1, let only = coords.first {
             withAnimation {
-                camera = .region(MKCoordinateRegion(center: only, latitudinalMeters: 2000, longitudinalMeters: 2000))
+                camera = .region(MKCoordinateRegion(center: only, latitudinalMeters: 220, longitudinalMeters: 220))
             }
             return
         }
@@ -231,8 +373,8 @@ struct FootprintsAndTripsView: View {
             camera = .region(MKCoordinateRegion(
                 center: CLLocationCoordinate2D(latitude: (minLat + maxLat) / 2, longitude: (minLon + maxLon) / 2),
                 span: MKCoordinateSpan(
-                    latitudeDelta: max((maxLat - minLat) * 1.45, 0.015),
-                    longitudeDelta: max((maxLon - minLon) * 1.45, 0.015)
+                    latitudeDelta: max((maxLat - minLat) * 1.45, 0.0015),
+                    longitudeDelta: max((maxLon - minLon) * 1.45, 0.0015)
                 )
             ))
         }
@@ -243,6 +385,7 @@ struct FootprintsAndTripsView: View {
     private var footprintsContent: some View {
         ScrollView {
             VStack(spacing: 14) {
+                filters
                 ZStack(alignment: .bottomTrailing) {
                     Map(position: $camera) {
                         if let nearbyCoordinate {
@@ -252,12 +395,34 @@ struct FootprintsAndTripsView: View {
                             }
                         }
 
-                        ForEach(cachedPolylines) { line in
-                            MapPolyline(coordinates: line.coords)
-                                .stroke(palette.accent.opacity(0.85), style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+                        if wideCoverage {
+                            ForEach(overviewCells) { cell in
+                                Annotation("常去区域", coordinate: cell.center.mapDisplayCoordinate) {
+                                    Button {
+                                        focus(on: cell.center.mapDisplayCoordinate, meters: 700)
+                                    } label: {
+                                        Circle().fill(palette.accent.opacity(min(1, 0.65 + 0.1 * Double(cell.visits))))
+                                            .frame(width: 14, height: 14)
+                                            .overlay(Circle().stroke(.white, lineWidth: 2))
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("放大查看活动范围")
+                                }.annotationTitles(.hidden)
+                            }
+                        } else if coverageMode {
+                            ForEach(cells.prefix(800)) { cell in
+                                MapCircle(center: cell.center.mapDisplayCoordinate, radius: 13)
+                                    .foregroundStyle(palette.accent.opacity(min(0.88, 0.24 + 0.18 * Double(cell.visits))))
+                            }
+                        } else {
+                            ForEach(cachedPolylines) { line in
+                                MapPolyline(coordinates: line.coords)
+                                    .stroke(palette.accent.opacity(line.highlighted ? 0.93 : 0.31),
+                                            style: StrokeStyle(lineWidth: line.highlighted ? 3.5 : 2.5, lineCap: .round, lineJoin: .round))
+                            }
                         }
 
-                        if let home = settings.homeCoordinate, home.isValid {
+                        if !wideCoverage, let home = settings.homeCoordinate, home.isValid {
                             Annotation(
                                 settings.homeLabel.isEmpty ? "家" : settings.homeLabel,
                                 coordinate: home.mapDisplayCoordinate
@@ -271,7 +436,7 @@ struct FootprintsAndTripsView: View {
                             }
                         }
 
-                        ForEach(cachedClusters) { place in
+                        ForEach(cachedClusters.filter { _ in drawn == 0 || selectedPlaceID != nil }) { place in
                             if let centroid = place.centroid {
                                 let displayCoord = centroid.mapDisplayCoordinate
                                 Annotation(place.title, coordinate: displayCoord) {
@@ -294,6 +459,7 @@ struct FootprintsAndTripsView: View {
                         }
                     }
                     .mapStyle(.standard(elevation: .realistic))
+                    .onMapCameraChange(frequency: .onEnd) { visibleMapWidth = $0.rect.width }
                     .mapControls {
                         MapCompass()
                         MapScaleView()
@@ -323,7 +489,7 @@ struct FootprintsAndTripsView: View {
                         .buttonStyle(.plain)
                         .disabled(locating)
 
-                        if cachedClusters.count >= 2 || (cachedClusters.count >= 1 && settings.homeCoordinate != nil) {
+                        if drawn > 0 || !cachedClusters.isEmpty {
                             Button {
                                 applyOverviewCamera()
                             } label: {
@@ -369,61 +535,66 @@ struct FootprintsAndTripsView: View {
                     PlaceSocialRecap(place: selected, palette: palette)
                 }
 
-                HStack(spacing: 10) {
-                    footprintMetric(title: "去过地点", value: "\(cachedClusters.count) 处", icon: "mappin.and.ellipse")
-                    footprintMetric(title: "解锁城市", value: "\(cachedCityCount) 座", icon: "building.2")
-                    footprintMetric(title: "累计里程", value: ChineseFormat.distance(cachedDistanceMeters), icon: "figure.walk")
-                }
+                if timeWindow {
+                    Text("仅显示时段内的可靠定位点，整次散步的地点和里程已隐藏。")
+                        .font(.caption).foregroundStyle(palette.secondaryText)
+                } else {
+                    HStack(spacing: 10) {
+                        footprintMetric(title: "去过地点", value: "\(cachedClusters.count) 处", icon: "mappin.and.ellipse")
+                        footprintMetric(title: "解锁城市", value: "\(cachedCityCount) 座", icon: "building.2")
+                        footprintMetric(title: "累计里程", value: ChineseFormat.distance(cachedDistanceMeters), icon: "figure.walk")
+                    }
 
-                VStack(alignment: .leading, spacing: 10) {
-                    Text("带狗狗去过的地方")
-                        .font(.headline)
-                        .foregroundStyle(palette.primaryText)
-                        .padding(.top, 4)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("带狗狗去过的地方")
+                            .font(.headline)
+                            .foregroundStyle(palette.primaryText)
+                            .padding(.top, 4)
 
-                    if cachedClusters.isEmpty {
-                        VStack(spacing: 8) {
-                            Image(systemName: "map")
-                                .font(.title)
-                                .foregroundStyle(palette.secondaryText)
-                            Text("带狗出门记录几次轨迹后，这里会自动汇总去过的每个公园和城市。")
-                                .font(.caption)
-                                .foregroundStyle(palette.secondaryText)
-                                .multilineTextAlignment(.center)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 28)
-                        .warmCard(palette, padding: 14)
-                    } else {
-                        ForEach(cachedClusters) { place in
-                            Button {
-                                select(place)
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "mappin.circle.fill")
-                                        .font(.title2)
-                                        .foregroundStyle(selectedPlaceID == place.id ? Color.orange : palette.accent)
-                                    VStack(alignment: .leading, spacing: 3) {
-                                        Text(place.title)
-                                            .font(.subheadline.weight(.semibold))
-                                            .foregroundStyle(palette.primaryText)
-                                        Text([place.city, "最近 \(ChineseFormat.shortMonthDay(place.lastVisited))", ChineseFormat.distance(place.totalDistanceMeters)]
-                                            .compactMap { $0 }
-                                            .joined(separator: " · "))
-                                            .font(.caption)
-                                            .foregroundStyle(palette.secondaryText)
-                                    }
-                                    Spacer()
-                                    Text("去过 \(place.visitCount) 次")
-                                        .font(.caption.weight(.semibold))
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 5)
-                                        .background(palette.accent.opacity(0.14), in: Capsule())
-                                        .foregroundStyle(palette.accent)
-                                }
-                                .warmCard(palette, padding: 14)
+                        if cachedClusters.isEmpty {
+                            VStack(spacing: 8) {
+                                Image(systemName: "map")
+                                    .font(.title)
+                                    .foregroundStyle(palette.secondaryText)
+                                Text(matches == 0 ? "所选日期没有足迹" : "暂无可归类的地点")
+                                    .font(.caption)
+                                    .foregroundStyle(palette.secondaryText)
+                                    .multilineTextAlignment(.center)
                             }
-                            .buttonStyle(.plain)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 28)
+                            .warmCard(palette, padding: 14)
+                        } else {
+                            ForEach(cachedClusters) { place in
+                                Button {
+                                    select(place)
+                                } label: {
+                                    HStack(spacing: 12) {
+                                        Image(systemName: "mappin.circle.fill")
+                                            .font(.title2)
+                                            .foregroundStyle(selectedPlaceID == place.id ? Color.orange : palette.accent)
+                                        VStack(alignment: .leading, spacing: 3) {
+                                            Text(place.title)
+                                                .font(.subheadline.weight(.semibold))
+                                                .foregroundStyle(palette.primaryText)
+                                            Text([place.city, "最近 \(ChineseFormat.shortMonthDay(place.lastVisited))", ChineseFormat.distance(place.totalDistanceMeters)]
+                                                .compactMap { $0 }
+                                                .joined(separator: " · "))
+                                                .font(.caption)
+                                                .foregroundStyle(palette.secondaryText)
+                                        }
+                                        Spacer()
+                                        Text("去过 \(place.visitCount) 次")
+                                            .font(.caption.weight(.semibold))
+                                            .padding(.horizontal, 10)
+                                            .padding(.vertical, 5)
+                                            .background(palette.accent.opacity(0.14), in: Capsule())
+                                            .foregroundStyle(palette.accent)
+                                    }
+                                    .warmCard(palette, padding: 14)
+                                }
+                                .buttonStyle(.plain)
+                            }
                         }
                     }
                 }

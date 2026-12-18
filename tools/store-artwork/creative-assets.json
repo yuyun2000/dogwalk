@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "brand": "带狗去 · DogWalk",
+  "exampleLabel": "示例数据与界面展示",
+  "assets": [
+    {
+      "id": "header",
+      "file": "标题_3840x1646.png",
+      "width": 3840,
+      "height": 1646,
+      "accent": "#2f7a52",
+      "safe": [1097, 493, 2743, 1154],
+      "copy": {
+        "x": 1150,
+        "y": 546,
+        "width": 870,
+        "brandSize": 40,
+        "titleSize": 118,
+        "title": ["每次带狗出门", "走成专属足迹"],
+        "subtitleSize": 35,
+        "subtitle": "手表独立记录 · 精准轨迹与排泄打点"
+      },
+      "screens": [
+        {"prefix": "01", "x": 2108, "y": 514, "width": 266},
+        {"prefix": "02", "x": 2436, "y": 540, "width": 258}
+      ],
+      "label": {"x": 2124, "y": 1118, "size": 21}
+    },
+    {
+      "id": "search",
+      "file": "搜索结果_3840x2560.png",
+      "width": 3840,
+      "height": 2560,
+      "accent": "#d47d32",
+      "safe": [836, 765, 3004, 1795],
+      "copy": {
+        "x": 936,
+        "y": 910,
+        "width": 1030,
+        "brandSize": 46,
+        "titleSize": 138,
+        "title": ["精准散步轨迹", "沉淀城市足迹"],
+        "subtitleSize": 38,
+        "subtitle": "免注册无广告 · iPhone 与手表联动"
+      },
+      "screens": [
+        {"prefix": "02", "x": 2060, "y": 838, "width": 352},
+        {"prefix": "03", "x": 2516, "y": 904, "width": 352}
+      ],
+      "label": {"x": 2218, "y": 1712, "size": 27}
+    }
+  ]
+}

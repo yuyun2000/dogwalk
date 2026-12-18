@@ -18,6 +18,7 @@ struct SettingsView: View {
     @Environment(AgentExportService.self) private var agentSync
     @Environment(WeatherService.self) private var weather
     @Environment(CloudSyncService.self) private var cloudSync
+    @Environment(CollarBLEManager.self) private var collar
 
     @Query(sort: \WalkerEntity.createdAt) private var walkers: [WalkerEntity]
 
@@ -57,6 +58,25 @@ struct SettingsView: View {
 
                 // 2. 遛狗、定位与设备
                 Section("遛狗、定位与设备") {
+                    Toggle(isOn: Binding(get: { settings.sportRecording }, set: { enabled in
+                        settings.sportRecording = enabled
+                        session.syncDogsCatalogToWatch()
+                    })) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("运动模式", systemImage: "figure.run")
+                            Text("提高定位频率，连接手表时可融合两端轨迹，耗电更多。无论是否开启，允许运动与健身后，定位不佳时可按步行数据估距。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(session.isRecording)
+                    if settings.sportRecording && session.isWatchAppInstalled {
+                        LabeledContent("手表定位", value: session.watchFamily == .unknown
+                                       ? "按实际精度调整" : session.watchFamily.rawValue + " · 自动")
+                        if settings.hkWriteMode == .localOnly {
+                            Text("仅本机记录时，从手机开始前请先打开手表 App。")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                     NavigationLink {
                         HomeAndRemindersSettingsView()
                     } label: {
@@ -77,6 +97,31 @@ struct SettingsView: View {
                             title: "Apple Watch 与快捷触发",
                             subtitle: session.isWatchReachable ? "手表已连接 · 支持操作按钮与 NFC" : (session.isWatchPaired ? "手表已配对（支持独立记录）" : "手机独立模式 · 支持快捷指令")
                         )
+                    }
+
+                    NavigationLink {
+                        CollarSettingsView()
+                    } label: {
+                        HStack(spacing: 12) {
+                            settingsIconBadge(systemName: "antenna.radiowaves.left.and.right", color: .orange)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("蓝牙项圈")
+                                    .font(.body)
+                                    .foregroundStyle(palette.primaryText)
+                                Text(collarRowSubtitle)
+                                    .font(.caption)
+                                    .foregroundStyle(palette.secondaryText)
+                                    .lineLimit(2)
+                            }
+                            Spacer()
+                            Text(collarBadgeText)
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(collarBadgeTint.opacity(0.15), in: Capsule())
+                                .foregroundStyle(collarBadgeTint)
+                        }
+                        .padding(.vertical, 2)
                     }
 
                     NavigationLink {
@@ -173,6 +218,36 @@ struct SettingsView: View {
             .onChange(of: settings.autoEndGuardEnabled) { _, _ in session.syncDogsCatalogToWatch() }
             .onChange(of: settings.puppyCapAlertEnabled) { _, _ in session.syncDogsCatalogToWatch() }
         }
+    }
+
+    private var collarRowSubtitle: String {
+        if !collar.isPaired {
+            return "点此扫描并配对，单独记录狗狗轨迹"
+        }
+        let name = settings.pairedCollarName.isEmpty ? "蓝牙项圈" : settings.pairedCollarName
+        if collar.isConnected {
+            if let pct = collar.batteryPct {
+                return "\(name) · 电量 \(pct)% · 双轨测距就绪"
+            }
+            return "\(name) · 已连接"
+        }
+        return "\(name) · 回到蓝牙范围后自动重连同步"
+    }
+
+    private var collarBadgeText: String {
+        if !collar.isPaired {
+            return "未配对"
+        }
+        if collar.isConnected, let pct = collar.batteryPct {
+            return "已连 \(pct)%"
+        }
+        return collar.connectionState.shortBadgeText
+    }
+
+    private var collarBadgeTint: Color {
+        if !collar.isPaired { return .secondary }
+        if collar.isConnected { return .green }
+        return .orange
     }
 
     private func settingsHubRow(icon: String, iconColor: Color, title: String, subtitle: String) -> some View {

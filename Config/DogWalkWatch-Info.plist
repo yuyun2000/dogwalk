@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>独立遛狗时连接已授权的狗狗项圈，开始和结束采集并核对状态。</string>
+	<key>NSMotionUsageDescription</key>
+	<string>遛狗期间记录你的步数，在地下室等定位不佳的地方估算步行距离。</string>
 	<key>CFBundleDisplayName</key>
 	<string>带狗去</string>
 	<key>NSHealthShareUsageDescription</key>
@@ -19,6 +23,7 @@
 	<key>UIBackgroundModes</key>
 	<array>
 		<string>location</string>
+		<string>bluetooth-central</string>
 	</array>
 	<key>WKApplication</key>
 	<true/>

@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>{{TITLE}}</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: {{WIDTH}}px; height: {{HEIGHT}}px; overflow: hidden; }
+    body {
+      font-family: "PingFang SC", "Hiragino Sans GB", -apple-system, BlinkMacSystemFont, sans-serif;
+      color: #1e3124;
+      -webkit-font-smoothing: antialiased;
+    }
+    main {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      background:
+        radial-gradient(ellipse at 82% 26%, #d9efe0 0%, transparent 48%),
+        radial-gradient(ellipse at 16% 84%, #f8e4cc 0%, transparent 54%),
+        linear-gradient(132deg, #fffdf8 0%, #f7f4ec 52%, #eff6ee 100%);
+    }
+    .trail {
+      position: absolute;
+      left: 10%;
+      top: 7%;
+      width: 80%;
+      height: 86%;
+      border: 2.5px solid #2f7a5216;
+      border-radius: 50%;
+      transform: rotate(-11deg);
+    }
+    .trail.second {
+      left: 1%;
+      top: -32%;
+      width: 98%;
+      height: 146%;
+      border-color: #d47d3212;
+      transform: rotate(22deg);
+    }
+    .card-echo {
+      position: absolute;
+      width: 9.5%;
+      height: 23%;
+      background: linear-gradient(145deg, #ffffffb8, #ffffff28);
+      border: 2px solid #ffffffc4;
+      border-radius: 36px;
+      box-shadow: 0 36px 86px #1e3d2b12;
+    }
+    .card-echo:before, .card-echo:after {
+      content: "";
+      position: absolute;
+      left: 16%;
+      width: 68%;
+      height: 2.2%;
+      background: #2f7a5218;
+      border-radius: 999px;
+    }
+    .card-echo:before { top: 24%; }
+    .card-echo:after { top: 40%; width: 46%; background: #d47d3218; }
+    .card-echo.left { left: 17%; top: 35%; transform: rotate(-15deg); }
+    .card-echo.right { right: 16%; top: 28%; transform: rotate(14deg); }
+    .copy {
+      position: absolute;
+      left: {{COPY_X}}px;
+      top: {{COPY_Y}}px;
+      width: {{COPY_WIDTH}}px;
+    }
+    .brand {
+      font-size: {{BRAND_SIZE}}px;
+      line-height: 1.3;
+      font-weight: 600;
+      letter-spacing: .03em;
+      color: #5e7466;
+      margin: 0 0 30px;
+    }
+    h1 {
+      font-size: {{TITLE_SIZE}}px;
+      font-weight: 700;
+      letter-spacing: -.035em;
+      line-height: 1.13;
+      margin: 0;
+    }
+    h1 span { display: block; white-space: nowrap; }
+    h1 span:last-child { color: {{ACCENT}}; }
+    .subtitle {
+      font-size: {{SUBTITLE_SIZE}}px;
+      line-height: 1.45;
+      font-weight: 450;
+      letter-spacing: -.01em;
+      color: #556a5d;
+      margin: 26px 0 0;
+      white-space: nowrap;
+    }
+    .screen {
+      position: absolute;
+      display: block;
+      object-fit: contain;
+      box-shadow: 0 26px 68px #1e3d2b24, 0 4px 16px #1e3d2b10;
+      outline: 8px solid #fff;
+      border-radius: 26px;
+    }
+    .example {
+      position: absolute;
+      margin: 0;
+      font-size: {{LABEL_SIZE}}px;
+      line-height: 1.3;
+      color: #7c8d81;
+      left: {{LABEL_X}}px;
+      top: {{LABEL_Y}}px;
+      white-space: nowrap;
+    }
+    .safe-guide {
+      position: absolute;
+      left: {{SAFE_X}}px;
+      top: {{SAFE_Y}}px;
+      width: {{SAFE_WIDTH}}px;
+      height: {{SAFE_HEIGHT}}px;
+      border: 3px dashed #e96c44;
+      display: {{GUIDE_DISPLAY}};
+      pointer-events: none;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="trail"></div>
+    <div class="trail second"></div>
+    <div class="card-echo left"></div>
+    <div class="card-echo right"></div>
+    <div class="copy foreground">
+      <p class="brand">{{BRAND}}</p>
+      <h1>{{HEADLINE}}</h1>
+      <p class="subtitle">{{SUBTITLE}}</p>
+    </div>
+    {{SCREENS}}
+    <p class="example foreground">{{EXAMPLE}}</p>
+    <div class="safe-guide"></div>
+  </main>
+</body>
+</html>

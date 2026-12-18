@@ -5,6 +5,7 @@
 - **在线产品与文档**：https://yuyun2000.github.io/dogwalk/
 - **隐私政策**：https://yuyun2000.github.io/dogwalk/privacy.html
 - **技术支持**：https://yuyun2000.github.io/dogwalk/support.html
+- [三星 Galaxy Watch4 项圈测试版 0.4 下载与安装](wear/README.md) · [GitHub 版本页](https://github.com/yuyun2000/dogwalk/releases/tag/watch4-v0.4)
 
 ## 第一次出门
 

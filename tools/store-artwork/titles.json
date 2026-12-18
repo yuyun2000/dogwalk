@@ -74,6 +74,18 @@
       "emphasisLine": 1,
       "accent": "amber",
       "subtitle": "粘贴 AI 回复，预览配色和手表布局再应用"
+    },
+    {
+      "id": "share-card",
+      "sourcePrefix": "07",
+      "outputStem": "07_散步日记分享",
+      "headline": [
+        "散步日记随手分享",
+        "路线与地点隐私可控"
+      ],
+      "emphasisLine": 1,
+      "accent": "forest",
+      "subtitle": "默认隐藏具体地点，可按需开启真实 Apple 地图"
     }
   ]
 }

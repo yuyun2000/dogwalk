@@ -105,6 +105,10 @@ final class WalkEntity {
     var maxLat: Double?
     var minLon: Double?
     var maxLon: Double?
+    @Attribute(.externalStorage) var dogRouteData: Data?
+    var dogDistanceMeters: Double?
+    var dogActivityJSON: Data?
+    var collarSessionID: Int64?
     var updatedAt: Date = Date()
 
     init(
@@ -126,6 +130,10 @@ final class WalkEntity {
         photoAssetIDs: [String] = [],
         inlinePhotoDatas: [Data] = [],
         points: [RoutePoint] = [],
+        dogPoints: [RoutePoint]? = nil,
+        dogDistanceMeters: Double? = nil,
+        dogActivity: DogCollarActivityMetrics? = nil,
+        collarSessionID: UInt32? = nil,
         updatedAt: Date = .now
     ) {
         self.id = id
@@ -147,7 +155,16 @@ final class WalkEntity {
         self.inlinePhotoDatas = inlinePhotoDatas
         self.photoCount = inlinePhotoDatas.count
         self.encodedRouteData = RouteCodec.encode(points)
-        if let bounds = GeoMath.bounds(for: points) {
+        if let dogPoints, !dogPoints.isEmpty {
+            self.dogRouteData = RouteCodec.encode(dogPoints)
+        } else {
+            self.dogRouteData = nil
+        }
+        self.dogDistanceMeters = dogDistanceMeters
+        self.dogActivityJSON = dogActivity.flatMap { try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode($0) }
+        self.collarSessionID = collarSessionID.map { Int64($0) }
+        let combinedForBounds = points + (dogPoints ?? [])
+        if let bounds = GeoMath.bounds(for: combinedForBounds) {
             self.minLat = bounds.minLat
             self.maxLat = bounds.maxLat
             self.minLon = bounds.minLon
@@ -174,9 +191,59 @@ final class WalkEntity {
         RouteCodec.decode(encodedRouteData)
     }
 
+    var dogRoutePoints: [RoutePoint] {
+        guard let dogRouteData, !dogRouteData.isEmpty else { return [] }
+        return RouteCodec.decode(dogRouteData)
+    }
+
+    var hasDogRoute: Bool {
+        guard let dogRouteData, !dogRouteData.isEmpty else { return false }
+        return !dogRoutePoints.isEmpty
+    }
+
+    var dogActivity: DogCollarActivityMetrics? {
+        get {
+            guard let dogActivityJSON, !dogActivityJSON.isEmpty else { return nil }
+            return try? DogWalkJSON.makeDecoder().decode(DogCollarActivityMetrics.self, from: dogActivityJSON)
+        }
+        set {
+            if let newValue {
+                dogActivityJSON = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(newValue)
+            } else {
+                dogActivityJSON = nil
+            }
+        }
+    }
+
+    var collarSessionIDValue: UInt32? {
+        get { collarSessionID.flatMap { UInt32(exactly: $0) } }
+        set { collarSessionID = newValue.map { Int64($0) } }
+    }
+
     func updateRoute(_ points: [RoutePoint]) {
         encodedRouteData = RouteCodec.encode(points)
-        if let bounds = GeoMath.bounds(for: points) {
+        let combined = points + dogRoutePoints
+        if let bounds = GeoMath.bounds(for: combined) {
+            minLat = bounds.minLat
+            maxLat = bounds.maxLat
+            minLon = bounds.minLon
+            maxLon = bounds.maxLon
+        } else {
+            minLat = nil
+            maxLat = nil
+            minLon = nil
+            maxLon = nil
+        }
+    }
+
+    func updateDogRoute(_ points: [RoutePoint]) {
+        if points.isEmpty {
+            dogRouteData = nil
+        } else {
+            dogRouteData = RouteCodec.encode(points)
+        }
+        let combined = routePoints + points
+        if let bounds = GeoMath.bounds(for: combined) {
             minLat = bounds.minLat
             maxLat = bounds.maxLat
             minLon = bounds.minLon
@@ -206,7 +273,7 @@ final class WalkEntity {
         photoCount = inlinePhotoDatas.count
     }
 
-    /// 轻量摘要 DTO：不解码 `encodedRouteData` 也不读取照片 Blob，专供首页、统计与足迹聚类使用。
+    /// 轻量摘要 DTO：不解码 `encodedRouteData` / `dogRouteData` 也不读取照片 Blob，专供首页、统计与足迹聚类使用。
     func toSummaryDTO(events: [WalkEventDTO] = []) -> WalkRecordDTO {
         WalkRecordDTO(
             id: id,
@@ -227,12 +294,17 @@ final class WalkEntity {
             events: events,
             points: [],
             bounds: geoBounds,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            dogPoints: nil,
+            dogDistanceMeters: dogDistanceMeters,
+            dogActivity: dogActivity,
+            collarSessionID: collarSessionIDValue
         )
     }
 
     func toDTO(events: [WalkEventDTO] = [], includeMedia: Bool = false, photoDatas: [Data]? = nil) -> WalkRecordDTO {
         let resolvedPhotos = photoDatas ?? inlinePhotoDatas
+        let dogPts = dogRoutePoints
         return WalkRecordDTO(
             id: id,
             startDate: startDate,
@@ -254,7 +326,11 @@ final class WalkEntity {
             bounds: geoBounds,
             photoAssetIDs: includeMedia && !photoAssetIDs.isEmpty ? photoAssetIDs : nil,
             inlinePhotosBase64: includeMedia && !resolvedPhotos.isEmpty ? resolvedPhotos.map { $0.base64EncodedString() } : nil,
-            updatedAt: updatedAt
+            updatedAt: updatedAt,
+            dogPoints: dogPts.isEmpty ? nil : dogPts,
+            dogDistanceMeters: dogDistanceMeters,
+            dogActivity: dogActivity,
+            collarSessionID: collarSessionIDValue
         )
     }
 }
@@ -628,6 +704,8 @@ final class LocalHealthLinkEntity {
     var id: UUID = UUID()
     var walkID: UUID = UUID()
     var hkWorkoutID: UUID?
+    var stepCount: Int?
+    var estimatedDistance: Bool?
     var averageHeartRate: Double?
     var updatedAt: Date = Date()
 
@@ -636,11 +714,15 @@ final class LocalHealthLinkEntity {
         walkID: UUID,
         hkWorkoutID: UUID? = nil,
         averageHeartRate: Double? = nil,
+        stepCount: Int? = nil,
+        estimatedDistance: Bool? = nil,
         updatedAt: Date = .now
     ) {
         self.id = id
         self.walkID = walkID
         self.hkWorkoutID = hkWorkoutID
+        self.stepCount = stepCount
+        self.estimatedDistance = estimatedDistance
         self.averageHeartRate = averageHeartRate
         self.updatedAt = updatedAt
     }
@@ -782,19 +864,24 @@ enum LocalHealthBoundary {
         walkID: UUID,
         hkWorkoutID: UUID? = nil,
         averageHeartRate: Double? = nil,
+        stepCount: Int? = nil,
+        estimatedDistance: Bool? = nil,
         in context: ModelContext
     ) {
-        guard hkWorkoutID != nil || averageHeartRate != nil else { return }
+        guard hkWorkoutID != nil || averageHeartRate != nil || stepCount != nil || estimatedDistance == true else { return }
         let links = (try? context.fetch(FetchDescriptor<LocalHealthLinkEntity>())) ?? []
         if let existing = links.first(where: { $0.walkID == walkID }) {
             if let hkWorkoutID { existing.hkWorkoutID = hkWorkoutID }
             if let averageHeartRate { existing.averageHeartRate = averageHeartRate }
+            if let stepCount { existing.stepCount = stepCount }
+            if let estimatedDistance { existing.estimatedDistance = estimatedDistance }
             existing.updatedAt = .now
         } else {
             context.insert(LocalHealthLinkEntity(
                 walkID: walkID,
                 hkWorkoutID: hkWorkoutID,
-                averageHeartRate: averageHeartRate
+                averageHeartRate: averageHeartRate,
+                stepCount: stepCount, estimatedDistance: estimatedDistance
             ))
         }
     }
