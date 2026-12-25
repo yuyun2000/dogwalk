@@ -236,7 +236,41 @@ public struct StoolScoreDistribution: Identifiable, Hashable, Sendable {
     public let count: Int
 }
 
+public struct CollarTotals: Sendable {
+    public private(set) var sessions = 0, partial = 0, steps = 0, measuredSteps = 0
+    public private(set) var rest = 0, walk = 0, run = 0, sprint = 0, shake = 0
+    public private(set) var bursts = 0, intense = 0, measuredIntensity = 0
+    public private(set) var meters = 0.0, topSpeed = 0.0
+    public private(set) var estimated = 0, missingSeconds = 0
+    public var recorded: Int { rest + walk + run + sprint + shake }
+
+    init(_ walks: [WalkRecordDTO], dogID: UUID?) {
+        var seen = Set<UUID>()
+        for w in walks where seen.insert(w.id).inserted {
+            guard let m = w.dogActivity else {
+                if w.dogDistanceMeters != nil || w.collarSessionID != nil || w.source == .collar { partial += 1 }
+                continue
+            }
+            if let dogID, (m.wearerID ?? (w.dogIDs.count == 1 ? w.dogIDs.first : nil)) != dogID { continue }
+            sessions += 1
+            meters += max(0, m.fusedDistanceMeters)
+            if let value = m.estimatedSteps { steps += max(0, value); measuredSteps += 1 }
+            if let value = m.highIntensitySeconds { intense += max(0, value); measuredIntensity += 1 }
+            if m.includesStepDistance == true { estimated += 1 }
+            rest += max(0, m.restSeconds)
+            walk += max(0, m.walkSeconds)
+            run += max(0, m.trotSeconds)
+            sprint += max(0, m.sprintSeconds)
+            shake += max(0, m.shakeSeconds ?? 0)
+            bursts += max(0, m.sprintCount)
+            topSpeed = max(topSpeed, m.maxSpeedKmh)
+            missingSeconds += m.gaitSamples?.filter { $0 == 255 }.count ?? 0
+        }
+    }
+}
+
 public struct WalkAnalyticsReport: Sendable {
+    public let collar: CollarTotals
     public let period: StatsPeriod
     public let totalWalks: Int
     public let activeDaysCount: Int
@@ -291,8 +325,9 @@ public enum WalkAnalyticsEngine {
         }
 
         let totalSec = filteredWalks.reduce(0) { $0 + $1.activeSeconds }
-        let totalDist = filteredWalks.reduce(0.0) { $0 + $1.distanceMeters }
-        let longest = filteredWalks.map(\.distanceMeters).max() ?? 0
+        let ownerWalks = filteredWalks.filter { $0.source != .collar }
+        let totalDist = ownerWalks.reduce(0.0) { $0 + $1.distanceMeters }
+        let longest = ownerWalks.map(\.distanceMeters).max() ?? 0
         let activeDays = Set(filteredWalks.map { ChineseFormat.dayKey($0.startDate) }).count
         let totalPees = filteredEvents.filter { $0.type == .pee }.count
         let poops = filteredEvents.filter { $0.type == .poop }
@@ -318,7 +353,7 @@ public enum WalkAnalyticsEngine {
                 date: day,
                 walkCount: dayWalks.count,
                 activeMinutes: dayWalks.reduce(0) { $0 + $1.activeSeconds } / 60,
-                distanceMeters: dayWalks.reduce(0.0) { $0 + $1.distanceMeters },
+                distanceMeters: dayWalks.filter { $0.source != .collar }.reduce(0.0) { $0 + $1.distanceMeters },
                 peeCount: dayEvents.filter { $0.type == .pee }.count,
                 poopCount: dayEvents.filter { $0.type == .poop }.count
             ))
@@ -339,6 +374,7 @@ public enum WalkAnalyticsEngine {
         let avgMin = filteredWalks.isEmpty ? 0 : (totalSec / filteredWalks.count) / 60
 
         return WalkAnalyticsReport(
+            collar: CollarTotals(filteredWalks, dogID: dogID),
             period: period,
             totalWalks: filteredWalks.count,
             activeDaysCount: activeDays,

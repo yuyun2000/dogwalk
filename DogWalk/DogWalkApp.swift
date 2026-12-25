@@ -76,9 +76,9 @@ struct DogWalkApp: App {
                     presentSheet: true
                 )
             case "pee":
-                session.logQuickEvent(type: .pee, dogID: target?.id)
+                session.logQuickEvent(type: .pee, dogID: session.isRecording ? nil : target?.id)
             case "poop":
-                session.logQuickEvent(type: .poop, dogID: target?.id)
+                session.logQuickEvent(type: .poop, dogID: session.isRecording ? nil : target?.id)
             default:
                 break
             }

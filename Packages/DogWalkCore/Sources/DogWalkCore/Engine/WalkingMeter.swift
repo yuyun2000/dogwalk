@@ -8,20 +8,56 @@ struct WalkingInterval: Sendable {
     private var lastFix: Date?
     private var coverage: TimeInterval = 0
     private var gps = 0.0
+    private var anchor: GeoCoordinate?
+    private var anchorDistance = 0.0
+    private var supported = 0.0
+    private var streak = 0
+    private var previousAccuracy = Double.infinity
     private var sampleEnd: Date?
     private var steps: Int?
     private var meters: Double?
 
     init(start: Date) { self.start = start }
 
-    mutating func fix(at date: Date, meters: Double, accuracy: Double) {
+    mutating func fix(at date: Date, meters: Double, accuracy: Double, coordinate: GeoCoordinate? = nil) {
         guard end == nil, date >= start, date > (lastFix ?? .distantPast),
               meters.isFinite, meters >= 0, (0...65).contains(accuracy) else { return }
         if let lastFix {
             let dt = date.timeIntervalSince(lastFix)
-            if dt <= 12 && accuracy <= 15 { coverage += dt }
-            if dt < 25 && meters <= max(8, 5 * dt + 6) { gps += meters }
+            let accurate = max(previousAccuracy, accuracy) <= 15
+            let regular = dt <= 12 && accurate
+            if regular { coverage += dt }
+            let sparse = accurate && dt >= 25 && dt < 60 && meters >= 12 && meters <= dt * 2.5
+            if (dt < 25 && meters <= max(8, 5 * dt + 6)) || sparse {
+                gps += meters
+                if accurate && meters <= dt * 2.5 + 2 && meters > 0 {
+                    streak += 1
+                    anchorDistance += meters
+                    // Require real displacement over several fixes. Stationary
+                    // jitter can accumulate metres while ending near its origin.
+                    if streak >= 3 && anchorDistance >= 20 {
+                        let net = anchor.flatMap { a in coordinate.map { GeoMath.distanceMeters(from: a, to: $0) } }
+                        if (net ?? anchorDistance) >= max(18, 0.7 * anchorDistance) {
+                            supported += anchorDistance
+                        }
+                        anchor = coordinate
+                        anchorDistance = 0
+                        streak = 0
+                    }
+                } else {
+                    anchor = coordinate
+                    anchorDistance = 0
+                    streak = 0
+                }
+            } else {
+                anchor = coordinate
+                anchorDistance = 0
+                streak = 0
+            }
+        } else {
+            anchor = coordinate
         }
+        previousAccuracy = accuracy
         lastFix = date
     }
 
@@ -43,6 +79,7 @@ struct WalkingInterval: Sendable {
         let continuous = coverage >= duration * 0.75
         let consistent = abs(gps - estimate) <= max(4, estimate * 0.28)
         let stale = (end ?? date).timeIntervalSince(sampleEnd) > 15
+        if supported >= 30, supported >= gps * 0.65, gps >= estimate || consistent { return gpsOnly }
         if continuous && (stale || (consistent && gps > 0 && steps > 0)) { return gpsOnly }
         if stale && gps > estimate { return gpsOnly }
         return WalkingReading(distance: estimate, steps: steps, estimated: estimate > 0)
@@ -94,9 +131,9 @@ public final class WalkingMeter {
         sensor.startUpdates(from: date, withHandler: handler(index, final: false))
     }
 
-    public func fix(at date: Date, meters: Double, accuracy: Double) {
+    public func fix(at date: Date, meters: Double, accuracy: Double, coordinate: GeoCoordinate? = nil) {
         guard !intervals.isEmpty else { return }
-        intervals[intervals.count - 1].fix(at: date, meters: meters, accuracy: accuracy)
+        intervals[intervals.count - 1].fix(at: date, meters: meters, accuracy: accuracy, coordinate: coordinate)
         publish()
     }
 

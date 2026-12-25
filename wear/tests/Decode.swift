@@ -4,6 +4,14 @@ import DogWalkCore
 let root = URL(fileURLWithPath: CommandLine.arguments[1])
 func sample(_ name: String) throws -> Data { try Data(contentsOf: root.appendingPathComponent(name)) }
 let challenge = try sample("challenge")
+let preview = try CollarSessionPayload.decode(sample("collar-replay-105.dwck"))
+precondition(preview.matchesReplay(sessionID: 105, start: preview.startDate, end: preview.endDate))
+precondition(!preview.matchesReplay(sessionID: 106, start: preview.startDate, end: preview.endDate))
+precondition(!preview.matchesReplay(sessionID: 105, start: preview.startDate.addingTimeInterval(60), end: preview.endDate))
+let live = try CollarSessionPayload.decode(sample("00000069/walk.dwck"))
+precondition(!live.matchesReplay(sessionID: 105, start: live.startDate, end: live.endDate))
+precondition(live.toActivityMetrics().motionRevision == 6)
+precondition(live.toRoutePoints() == preview.toRoutePoints())
 let walkID = UUID()
 for op in [2, 3] {
     let key = Data(repeating: 0, count: 32)

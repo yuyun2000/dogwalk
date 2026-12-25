@@ -17,6 +17,7 @@ private enum RootSheet: Identifiable {
 }
 
 struct RootTabView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Binding var pendingImportPreview: ImportPreviewSummary?
 
     @Environment(\.colorScheme) private var colorScheme
@@ -112,6 +113,37 @@ struct RootTabView: View {
                 }
             }
         }
+        #if DEBUG
+        .task {
+            // Debug console only, explicitly scoped to a single local walk by
+            // its GPX start. Never select another walk when the match fails.
+            if let arg = ProcessInfo.processInfo.arguments.first(where: { $0.hasPrefix("--check-phone-walk=") }),
+               let stamp = Double(arg.dropFirst("--check-phone-walk=".count)),
+               !DogWalkModelContainer.isStoreDemoMode, !session.isRecording {
+                let matching = (try? context.fetch(FetchDescriptor<WalkEntity>()))?.filter {
+                    $0.source == .phone && abs($0.startDate.timeIntervalSince1970 - stamp) < 0.01
+                }
+                guard matching?.count == 1, let walk = matching?.first,
+                      let link = LocalHealthBoundary.link(for: walk.id, in: context), link.helperFixes != nil else {
+                    print("WALK_CHECK unmatched")
+                    return
+                }
+                let result = await HealthKitManager.shared.recoverWatchPulse(for: walk, in: context)
+                let route = walk.dogMapRoute(legacyLeash: 0)
+                let gap = CollarTimeline(metrics: walk.dogActivity, dog: route.points, owner: walk.routePoints)?.secondsWithoutFinalPosition
+                print("WALK_CHECK \(result.status) workout=\(link.hkWorkoutID != nil) bpm=\(link.averageHeartRate?.rounded() ?? -1) samples=\(link.healthSampleCount ?? -1) workoutHR=\(link.pulseFromWorkout == true) energy=\(result.kilocalories?.rounded() ?? -1) workoutEnergy=\(result.workoutEnergy) needsEnergy=\(HealthKitManager.shared.needsEnergyAuthorization) watchMeters=\(result.watchDistance?.rounded() ?? -1) helper=\(link.helperFixes ?? -1) used=\(link.fusedFixes ?? -1) owner=\(walk.distanceMeters.rounded()) collar=\(walk.dogDistanceMeters ?? -1) gap=\(gap ?? -1)")
+                return
+            }
+            guard ProcessInfo.processInfo.arguments.contains("--check-latest-collar"), !DogWalkModelContainer.isStoreDemoMode else { return }
+            guard let walk = try? context.fetch(FetchDescriptor<WalkEntity>()).max(by: { $0.startDate < $1.startDate }), walk.collarReplay() != nil else {
+                print("COLLAR_CHECK unmatched")
+                return
+            }
+            let result = await HealthKitManager.shared.recoverWatchPulse(for: walk, in: context)
+            let link = LocalHealthBoundary.link(for: walk.id, in: context)
+            print("COLLAR_CHECK \(walk.source.rawValue) \(result.status) workout=\(link?.hkWorkoutID != nil) pulse=\(link?.averageHeartRate != nil) fusionKnown=\(link?.fusedFixes != nil)")
+        }
+        #endif
         .onChange(of: visibleTabs.map(\.kind)) { _, kinds in
             if !kinds.contains(selectedTab), let first = kinds.first {
                 selectedTab = first
@@ -166,9 +198,11 @@ struct RootTabView: View {
             activeSheet = .activeWalk
         } label: {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(session.isPaused ? Color.orange : palette.accent)
-                    .frame(width: 9, height: 9)
+                Image(systemName: session.isPaused ? "pause.fill" : "figure.walk")
+                    .font(.headline)
+                    .foregroundStyle(session.isPaused ? Color.orange : palette.accent)
+                    .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                    .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: session.isPaused)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(session.isPaused ? "已暂停 · \(session.activeDogName)" : "正在遛 \(session.activeDogName)")
                         .font(.caption.weight(.semibold))
@@ -191,7 +225,7 @@ struct RootTabView: View {
             .padding(.vertical, 6)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WalkPressStyle())
         .accessibilityLabel("展开正在进行的遛狗界面")
     }
 }

@@ -48,7 +48,7 @@ public enum FootprintMap {
                                to: .init(latitude: b.latitude, longitude: b.longitude))
     }
 
-    public static func segments(_ points: [RoutePoint], speedLimit: Double = 5) -> [[RoutePoint]] {
+    public static func segments(_ points: [RoutePoint], speedLimit: Double = 5, gapSeconds: Double = 60) -> [[RoutePoint]] {
         var parts: [[RoutePoint]] = []
         var current: [RoutePoint] = []
         func flush() {
@@ -65,7 +65,7 @@ public enum FootprintMap {
             if let last = current.last {
                 let dt = p.timestampOffsetSeconds - last.timestampOffsetSeconds
                 let meters = distance(last, p)
-                if dt < 0 || dt >= 60 || (dt > 0 && meters > max(10, speedLimit * dt)) || meters > 100 {
+                if dt < 0 || dt >= gapSeconds || (dt > 0 && meters > max(10, speedLimit * dt)) || meters > 100 {
                     flush()
                 } else if meters < min(4, max(2, p.horizontalAccuracy * 0.55)) {
                     // Preserve the latest time while stationary without letting jitter crawl.
@@ -118,5 +118,210 @@ public struct FootprintCoverage: Sendable {
     }
     public var cells: [Cell] {
         bins.values.sorted { $0.visits == $1.visits ? $0.id < $1.id : $0.visits > $1.visits }
+    }
+}
+
+/// A day's walk counts once at each location, including out-and-back trips.
+/// Snap nearby samples to the first actual fix, including across bucket edges.
+public struct FamiliarRoutes: Sendable {
+    public struct Stop: Sendable {
+        public let center: GeoCoordinate
+        public fileprivate(set) var days: Set<Date>
+    }
+
+    public enum Frequency: Int, CaseIterable, Sendable {
+        case once, returning, frequent, new
+    }
+
+    /// Each edge is observed between consecutive fixes in a single reliable
+    /// segment. Revisiting an edge in either direction reuses its geometry.
+    private struct Edge: Hashable, Sendable {
+        let low: Int
+        let high: Int
+        init(_ a: Int, _ b: Int) { low = min(a, b); high = max(a, b) }
+    }
+    private struct Link: Sendable {
+        let start: GeoCoordinate
+        let end: GeoCoordinate
+        var days: Set<Date>
+        var firstWalk: Date
+    }
+    private var links: [Edge: Link] = [:]
+    private var order: [Edge] = []
+
+    public struct Stroke: Sendable {
+        public let frequency: Frequency
+        public fileprivate(set) var points: [GeoCoordinate]
+    }
+
+    /// Consecutive links are batched only within one observed run. The
+    /// renderer must never join two visits by proximity or dictionary order.
+    private var breaks = Set<Int>()
+    public var strokes: [Stroke] {
+        var result: [Stroke] = []
+        for (offset, key) in order.enumerated() {
+            guard let link = links[key] else { continue }
+            let level: Frequency
+            if days.count > 1 && link.firstWalk == latestStart { level = .new }
+            else if link.days.count >= 5 { level = .frequent }
+            else if link.days.count >= 2 { level = .returning }
+            else { level = .once }
+            if !breaks.contains(offset), result.last?.frequency == level, result.last?.points.last == link.start {
+                result[result.count - 1].points.append(link.end)
+            } else {
+                result.append(Stroke(frequency: level, points: [link.start, link.end]))
+            }
+        }
+        return result
+    }
+
+    private mutating func addLink(_ a: Int, _ b: Int, start: GeoCoordinate, end: GeoCoordinate,
+                                  day: Date, walk: Date) {
+        guard start != end else { return }
+        let key = Edge(a, b)
+        if links[key] == nil {
+            order.append(key)
+            links[key] = Link(start: start, end: end, days: [day], firstWalk: walk)
+        } else {
+            links[key]?.days.insert(day)
+            if let first = links[key]?.firstWalk, walk < first { links[key]?.firstWalk = walk }
+            breaks.insert(order.count)
+        }
+    }
+
+    public var mostVisitedDays: Int { links.values.map { $0.days.count }.max() ?? 0 }
+
+    private struct Bucket: Hashable, Sendable {
+        let x: Int
+        let y: Int
+        let z: Int
+    }
+    private var buckets: [Bucket: [Int]] = [:]
+    public private(set) var stops: [Stop] = []
+    public private(set) var days: Set<Date> = []
+    public private(set) var latestWalk = Set<Int>()
+    private var repeated = Set<Int>()
+    public var newOnLatest: Set<Int> { latestWalk.subtracting(repeated) }
+    private var latestStart: Date?
+    public init() {}
+
+    public mutating func addWalk(_ parts: [[RoutePoint]], start: Date, calendar: Calendar = .current) {
+        guard parts.contains(where: { $0.count > 1 }) else { return }
+        let day = calendar.startOfDay(for: start)
+        days.insert(day)
+        let latest = latestStart.map { start > $0 } ?? true
+        if latest {
+            repeated.formUnion(latestWalk)
+            latestStart = start
+            latestWalk.removeAll()
+        }
+        for part in parts where part.count > 1 {
+            breaks.insert(order.count)
+            var previous: Int?
+            var shortStart: GeoCoordinate?
+            var moved = false
+            var last: GeoCoordinate?
+            for (i, point) in part.enumerated() {
+                let coord = GeoCoordinate(latitude: point.latitude, longitude: point.longitude)
+                guard coord.isValid else {
+                    previous = nil
+                    shortStart = nil
+                    last = nil
+                    moved = false
+                    breaks.insert(order.count)
+                    continue
+                }
+                if i != part.count - 1, let last, GeoMath.distanceMeters(from: last, to: coord) < 7 { continue }
+                last = coord
+                let index = nearestOrInsert(coord)
+                if shortStart == nil { shortStart = coord }
+                if let previous, previous != index {
+                    addLink(previous, index, start: stops[previous].center, end: stops[index].center, day: day, walk: start)
+                    moved = true
+                }
+                previous = index
+                stops[index].days.insert(day)
+                if latest { latestWalk.insert(index) } else { repeated.insert(index) }
+            }
+            if !moved, let previous, let shortStart, let last {
+                addLink(previous, previous, start: shortStart, end: last, day: day, walk: start)
+            }
+        }
+    }
+
+    private mutating func nearestOrInsert(_ point: GeoCoordinate) -> Int {
+        // Earth-centred buckets bound the neighbour search at any latitude.
+        let scale = 6_371_000.0 / 25
+        let lat = point.latitude * .pi / 180, lon = point.longitude * .pi / 180
+        let x = Int(floor(scale * cos(lat) * cos(lon)))
+        let y = Int(floor(scale * cos(lat) * sin(lon)))
+        let z = Int(floor(scale * sin(lat)))
+        var best: Int?
+        var radius = 20.0
+        for a in (x-1)...(x+1) {
+            for b in (y-1)...(y+1) {
+                for c in (z-1)...(z+1) {
+                    guard let indices = buckets[Bucket(x: a, y: b, z: c)] else { continue }
+                    for index in indices {
+                        let distance = GeoMath.distanceMeters(from: point, to: stops[index].center)
+                        if distance < radius { best = index; radius = distance }
+                    }
+                }
+            }
+        }
+        if let best { return best }
+        let index = stops.count
+        buckets[Bucket(x: x, y: y, z: z), default: []].append(index)
+        stops.append(Stop(center: point, days: []))
+        return index
+    }
+}
+
+public enum WalkNaming {
+    public static func displayPlace(_ raw: String?, manual: Bool) -> String? {
+        guard let name = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else { return nil }
+        if manual { return name }
+        let road = #"(?:大道|公路|高速|高架|路|街|巷|弄|胡同|立交桥|大桥|环线|道)(?:东段|西段|南段|北段|辅路|口|[0-9\-]+号?)?$|\b(?:road|street|avenue|blvd|boulevard|lane|rd|st|ave|highway|expressway)\.?$"#
+        return name.range(of: road, options: [.regularExpression, .caseInsensitive]) == nil ? name : nil
+    }
+
+    public static func fallback(_ date: Date) -> String {
+        switch Calendar.current.component(.hour, from: date) {
+        case 5..<9: return "清晨散步"
+        case 9..<12: return "上午散步"
+        case 12..<14: return "午间散步"
+        case 14..<17: return "午后散步"
+        case 17..<19: return "傍晚散步"
+        default: return "夜间散步"
+        }
+    }
+
+    /// Sample the interior of the reliable track. Never query the center of an
+    /// empty loop or count several fixes at one stop as independent evidence.
+    public static func anchors(_ points: [RoutePoint], speedLimit: Double) -> [GeoCoordinate] {
+        let reliable = FootprintMap.segments(points, speedLimit: speedLimit).flatMap { $0 }
+        guard reliable.count >= 3 else { return [] }
+        var result = [GeoCoordinate]()
+        for fraction in [0.5, 0.25, 0.75] {
+            let p = reliable[Int(Double(reliable.count - 1) * fraction)]
+            let coord = GeoCoordinate(latitude: p.latitude, longitude: p.longitude)
+            if result.allSatisfy({ GeoMath.distanceMeters(from: $0, to: coord) >= 25 }) { result.append(coord) }
+        }
+        return result
+    }
+
+    public static func agreedPlace(_ names: [String]) -> String? {
+        var seen = Set<String>()
+        for name in names.compactMap({ displayPlace($0, manual: false) }) {
+            if !seen.insert(name).inserted { return name }
+        }
+        return nil
+    }
+}
+
+public enum WalkEventLocation {
+    public static func usable(_ time: Date, accuracy: Double, since: Date?, now: Date = .now) -> Bool {
+        guard let since, time >= since else { return false }
+        return (0...18).contains(accuracy) && (0...12).contains(now.timeIntervalSince(time))
     }
 }

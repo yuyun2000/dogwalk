@@ -39,6 +39,7 @@ public struct SportLease: Codable, Sendable {
     public let issued: Date
     public let running: Bool
     /// nil keeps legacy GPS-only leases compatible. Paused walks retain controls.
+    public var heartMode: HealthKitWorkoutWriteMode?
     public var phoneState: MirrorWalkLivePayload?
     public var acknowledgement: UUID?
     public var feedback: String?
@@ -52,10 +53,17 @@ public struct SportLease: Codable, Sendable {
 
     public func supersedes(_ previous: Self?, now: Date = .now) -> Bool {
         guard start <= issued, abs(issued.timeIntervalSince(now)) <= 10 else { return false }
+        if let state = phoneState {
+            guard state.walkID == id, ["recording", "paused", "ended"].contains(state.state ?? "") else { return false }
+        }
         guard let previous else { return true }
         guard issued > previous.issued else { return false }
-        if id == previous.id { return start == previous.start }
-        return (running || phoneState?.state == "paused") && start > previous.start
+        if id == previous.id {
+            return start == previous.start && (previous.phoneState?.state != "ended" || phoneState?.state == "ended")
+        }
+        // In ordinary mode the phone sends controls without requesting sensors.
+        let active = phoneState.map { $0.state == "recording" || $0.state == "paused" } ?? running
+        return active && start > previous.start
     }
 }
 
@@ -63,6 +71,9 @@ public struct SportFixBatch: Codable, Sendable {
     public let id: UUID
     public let family: WatchFamily
     public let points: [RoutePoint]
+    public var pulse: WatchPulse?
+    public var energy: WatchEnergy?
+    public var needsWorkoutAuthorization: Bool?
 
     public init(id: UUID, family: WatchFamily, points: [RoutePoint]) {
         self.id = id
@@ -121,6 +132,141 @@ public struct RemoteActionGate {
         case .endWalk, .discardWalk: break
         }
         seen.insert(action.id)
+        return true
+    }
+}
+
+/// Live WC messages only. The rolling batch may contain the same sample more than once.
+public struct WatchPulse: Codable, Sendable {
+    public let time: Date
+    public let bpm: Double
+    public init(time: Date, bpm: Double) {
+        self.time = time
+        self.bpm = bpm
+    }
+}
+
+public struct WalkPulseAverage: Sendable {
+    private var sum = 0.0
+    private var latest: Date?
+    public private(set) var count = 0
+    public var mean: Double? { count > 0 ? sum / Double(count) : nil }
+    public init() {}
+
+    public mutating func ingest(_ batch: SportFixBatch, lease: SportLease, now: Date = .now) {
+        guard lease.running, batch.id == lease.id, lease.heartMode != nil, lease.heartMode != .localOnly,
+              let sample = batch.pulse, (20...300).contains(sample.bpm),
+              sample.time >= lease.issued, sample.time > (latest ?? .distantPast),
+              (-2...20).contains(now.timeIntervalSince(sample.time)) else { return }
+        sum += sample.bpm
+        latest = sample.time
+        count += 1
+    }
+}
+
+/// Cumulative statistics from one unsaved Watch helper workout. Each resume
+/// creates its own builder. These messages never enter a route or cloud DTO.
+public struct WatchEnergy: Codable, Sendable, Equatable {
+    public let start: Date
+    public let through: Date
+    public let kilocalories: Double
+
+    public init(start: Date, through: Date, kilocalories: Double) {
+        self.start = start
+        self.through = through
+        self.kilocalories = kilocalories
+    }
+}
+
+public struct WalkEnergy: Sendable {
+    public private(set) var segments: [WatchEnergy] = []
+    public private(set) var increments: [WatchEnergy] = []
+    public init() {}
+
+    public mutating func ingest(_ batch: SportFixBatch, lease: SportLease, now: Date = .now) {
+        guard lease.running, batch.id == lease.id, lease.heartMode != nil, lease.heartMode != .localOnly,
+              let sample = batch.energy, sample.start >= lease.issued, sample.through > sample.start,
+              (-2...30).contains(now.timeIntervalSince(sample.through)),
+              sample.kilocalories.isFinite, sample.kilocalories > 0 else { return }
+        if let last = segments.last {
+            if sample.start == last.start {
+                guard sample.through > last.through, sample.kilocalories >= last.kilocalories else { return }
+                let delta = sample.kilocalories - last.kilocalories
+                if delta > 0 {
+                    increments.append(WatchEnergy(start: last.through, through: sample.through, kilocalories: delta))
+                }
+                segments[segments.count - 1] = sample
+                return
+            }
+            guard sample.start >= last.through else { return }
+        }
+        increments.append(sample)
+        segments.append(sample)
+    }
+
+    public static func uncovered(_ increments: [WatchEnergy], existing: [DateInterval],
+                                 window: WalkHealthWindow) -> (additions: [WatchEnergy], partial: Bool) {
+        var additions = [WatchEnergy]()
+        var partial = false
+        let sorted = existing.sorted { $0.start < $1.start }
+        for part in increments {
+            guard window.includes(part.start, part.through) else { partial = true; continue }
+            let overlaps = sorted.filter { $0.start < part.through && $0.end > part.start }
+            if overlaps.isEmpty {
+                additions.append(part)
+            } else {
+                var covered = part.start
+                for interval in overlaps where interval.start <= covered { covered = max(covered, interval.end) }
+                if covered < part.through { partial = true }
+            }
+        }
+        return (additions, partial)
+    }
+}
+
+/// The walk uses half-open intervals. Never prorate a cumulative sample
+/// across a pause or import a manual entry as sensor data.
+public struct WalkHealthWindow: Sendable {
+    public let start: Date
+    public let end: Date
+    public let pauses: [DateInterval]
+
+    public init(start: Date, end: Date, pauses: [DateInterval]) {
+        self.start = start
+        self.end = end
+        self.pauses = pauses
+    }
+
+    public func includes(_ from: Date, _ to: Date, manual: Bool = false) -> Bool {
+        guard !manual, start <= from, from < end, from <= to, to <= end else { return false }
+        return !pauses.contains { pause in
+            pause.duration > 0 && from < pause.end && (from >= pause.start || to > pause.start)
+        }
+    }
+
+    public static func isWatch(product: String?, model: String?) -> Bool {
+        product?.hasPrefix("Watch") == true || model == "Watch" || model == "Apple Watch"
+    }
+}
+
+/// Avoid a single missed activation leaving a phone walk unassisted. A live
+/// reply, even one without GPS or heart rate, suppresses further launches.
+public struct WatchLaunchAttempts: Sendable {
+    private var lastAttempt: Date?
+    private var attempts = 0
+    public private(set) var lastReply: Date?
+    public init() {}
+    public mutating func received(at now: Date = .now) { lastReply = now }
+
+    public mutating func shouldWake(for lease: SportLease, reachable: Bool, now: Date = .now) -> Bool {
+        guard lease.running, lease.heartMode != nil, lease.heartMode != .localOnly,
+              attempts < 3, now >= lease.issued,
+              now.timeIntervalSince(lastAttempt ?? .distantPast) >= 20 else { return false }
+        if let lastReply {
+            guard now.timeIntervalSince(lastReply) >= 30 else { return false }
+        } else if reachable && now.timeIntervalSince(lease.issued) < 10 { return false }
+        lastAttempt = now
+        attempts += 1
         return true
     }
 }

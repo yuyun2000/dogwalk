@@ -13,6 +13,8 @@ struct CollarSettingsView: View {
 
     @Query(sort: \DogEntity.createdAt) private var dogs: [DogEntity]
 
+    @State private var finderInput = ""
+    @State private var showFinderConfirm = false
     @State private var showUnpairConfirm = false
     @State private var simulatedWalkToOpen: WalkEntity?
 
@@ -32,6 +34,7 @@ struct CollarSettingsView: View {
             // 2. 已配对项圈卡片与控制
             if collar.isPaired {
                 pairedCollarSection(bindSettings: $bindSettings)
+                if collar.isWatch4 { finderSection }
             }
 
             // 3. 扫描并配对附近 StickS3 项圈
@@ -65,6 +68,11 @@ struct CollarSettingsView: View {
         }
         .onDisappear {
             collar.stopScan()
+            finderInput = ""
+        }
+        .onChange(of: settings.pairedCollarPeripheralID) { _, _ in
+            finderInput = ""
+            showFinderConfirm = false
         }
         .confirmationDialog("解除绑定此项圈？", isPresented: $showUnpairConfirm, titleVisibility: .visible) {
             Button("断开并解除绑定", role: .destructive) {
@@ -75,7 +83,36 @@ struct CollarSettingsView: View {
             }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("解除绑定不会删除已同步到 App 内的历史双轨散步记录，随时可重新扫描配对。")
+            Text("已同步的散步记录会保留。解绑不会清除离线寻主电话，如需转交项圈，请先移除号码。")
+        }
+    }
+
+    private var finderSection: some View {
+        Section {
+            if let enabled = collar.hasFinder {
+                LabeledContent("寻主牌", value: enabled ? "已显示电话" : "未设置")
+                TextField("联系电话（可含国际区号）", text: $finderInput)
+                    .keyboardType(.phonePad).privacySensitive()
+                Button(enabled ? "更新项圈上的电话" : "在项圈上显示电话") { showFinderConfirm = true }
+                    .disabled(!collar.canSetFinder || CollarFinder.packet(finderInput) == nil)
+                    .alert("在项圈上公开这个号码？", isPresented: $showFinderConfirm) {
+                        Button("取消", role: .cancel) {}
+                        Button("确认显示") { collar.setFinder(finderInput); finderInput = "" }
+                    } message: {
+                        Text("\(finderInput)\n任何能看到项圈 App 的人都能读到。")
+                    }
+                if enabled {
+                    Button("从项圈移除电话", role: .destructive) { collar.setFinder(nil); finderInput = "" }
+                        .disabled(!collar.canSetFinder)
+                }
+            } else {
+                Text("连接支持寻主牌的 Watch4（0.7 及以上）后即可设置。")
+            }
+            if let note = collar.finderNote { Text(note).font(.footnote).foregroundStyle(.secondary) }
+        } header: {
+            Label("走失联系", systemImage: "phone.circle")
+        } footer: {
+            Text("7 至 15 位数字。号码仅保存在项圈，离线时也会显示。转交或解绑前请先移除。")
         }
     }
 
@@ -225,7 +262,7 @@ struct CollarSettingsView: View {
                     Text("绳长 \(length) 米").tag(Double(length))
                 }
             }
-            Text("仅在全程牵绳时开启。同步时参考同一时刻的主人定位，减小狗狗轨迹漂移。")
+            Text("仅在全程牵绳时开启。伸缩绳选最大放绳长度。同步时按主人位置约束轨迹，里程由项圈独立估算。已修正过的旧记录按当前绳长预览。")
                 .font(.caption).foregroundStyle(.secondary)
 
             if collar.isConnected {

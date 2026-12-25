@@ -4,6 +4,91 @@ import Testing
 
 @Suite("StickS3 项圈 BLE 二进制协议、校验与双轨归并测试")
 struct CollarProtocolTests {
+    private func location(_ time: Double, _ north: Double, accuracy: Double = 10) -> RoutePoint {
+        RoutePoint(timestampOffsetSeconds: time, latitude: 22 + north / 111195,
+                   longitude: 114, horizontalAccuracy: accuracy)
+    }
+
+    @Test("逐秒步态保留停录缺口，独立于主人速度与定位，兼容旧存档")
+    func gaitTimeline() throws {
+        let samples = [CollarActivityState.rest, .sniffWalk, .trot, .sprint, .trot].enumerated().map { i, state in
+            CollarTrackPoint(dtSec: UInt16(i == 4 ? 6 : i+1), latE7: 0, lonE7: 0,
+                speedCmps: 0, hdopX10: 255, activityState: state, stepDelta: 0, flags: 0)
+        }
+        var session = CollarSessionPayload(flags: 40, sessionId: 1, startUnixTs: 1000, durationSec: 6,
+            fusedDistanceMeters: 7, restSec: 1, walkSec: 1, trotSec: 2, sprintSec: 1,
+            sprintCount: 1, maxSpeedCmps: 0, points: samples)
+        var metrics = session.toActivityMetrics()
+        #expect(metrics.motionRevision == 6)
+        metrics.collarOffsetSeconds = 10.03
+        let restored = try JSONDecoder().decode(DogCollarActivityMetrics.self, from: JSONEncoder().encode(metrics))
+        let owner = (6...21).map { location(Double($0), Double($0)*3) }
+        let dog = [location(11, 1), location(12, 2, accuracy: 38), location(14, 3)]
+        let timeline = try #require(CollarTimeline(metrics: restored, dog: dog, owner: owner))
+        #expect(timeline.frames.count == 6)
+        #expect(timeline.runs == [2..<4, 5..<6])
+        #expect(timeline.frames[4].state == nil)
+        #expect(timeline.frames[0].state == .rest)
+        #expect((timeline.frames[0].ownerNetSpeed ?? 0) > 2.9)
+        #expect(timeline.frames[0].position == dog[0])
+        #expect(timeline.frames[1].position == nil)
+        #expect(timeline.frames[2].position == nil)
+        #expect(timeline.frames[3].position == dog[2])
+        for route in [[], [location(7, 0), location(8, 1), location(15, 4)],
+                      [location(8, 0), location(10, 99), location(14, 6)]] {
+            let missing = try #require(CollarTimeline(metrics: restored, dog: [], owner: route))
+            #expect(missing.frames[0].ownerNetSpeed == nil)
+            #expect(missing.runs == timeline.runs)
+        }
+        session.flags = 0
+        let old = try JSONDecoder().decode(DogCollarActivityMetrics.self, from: JSONEncoder().encode(session.toActivityMetrics()))
+        #expect(CollarTimeline(metrics: old, dog: dog, owner: owner) == nil)
+    }
+
+    @Test("伸缩绳按同时刻插值，保留绳内折返，不能按标称精度豁免漂移")
+    func leashProjection() {
+        let owner = [location(0, 0), location(6, 6), location(10, 10)]
+        let dog = [location(2, 4), location(3, -11, accuracy: 2), location(4, 2), location(9, 26)]
+        let result = CollarRoute.constrained(dog, owner: owner, leash: 3)
+        #expect(result.adjusted == 2)
+        #expect(result.points[0] == dog[0])
+        #expect(result.points[2] == dog[2])
+        for p in result.points {
+            #expect(CollarRoute.distance(p, location(p.timestampOffsetSeconds, p.timestampOffsetSeconds)) <= 3.001)
+        }
+        #expect(CollarRoute.constrained(dog, owner: owner, leash: 0).points == dog)
+        #expect(CollarRoute.constrained(dog, owner: owner, leash: 15).adjusted == 1)
+    }
+
+    @Test("不跨停录、定位跳变、失效或低精度锚点拉动项圈")
+    func ignoreBrokenOwnerRoute() {
+        let dog = [location(3, 30)]
+        for anchors in [[], [location(0, 0)], [location(0, 0), location(12, 12)],
+                        [location(3, 1, accuracy: 40)], [location(0, 0), location(5, 60)],
+                        [location(3, .nan)], [location(3, 2, accuracy: .nan)]] {
+            #expect(CollarRoute.constrained(dog, owner: anchors, leash: 3).points == dog)
+        }
+    }
+
+    @Test("延迟开录及项圈先到均使用相同的主人时间轴，保留原始里程")
+    func collarClockAlignment() {
+        let sample = CollarTrackPoint(dtSec: 2, latE7: 220002000, lonE7: 1140000000,
+            speedCmps: 100, hdopX10: 6, activityState: .sniffWalk, stepDelta: 3, flags: 1)
+        let payload = CollarSessionPayload(sessionId: 32, startUnixTs: 1000, durationSec: 5,
+            fusedDistanceMeters: 8, restSec: 0, walkSec: 5, trotSec: 0, sprintSec: 0,
+            sprintCount: 0, maxSpeedCmps: 100, points: [sample])
+        let start = payload.startDate.addingTimeInterval(-20)
+        let owner = [location(20, 0), location(24, 4)]
+        let direct = payload.correctedRoute(owner: owner, ownerStart: start, leash: 3)
+        let offline = payload.correctedRoute(owner: [], ownerStart: payload.startDate, leash: 3)
+        let aligned = CollarRoute.aligned(offline.points, collarStart: payload.startDate, ownerStart: start)
+        let later = CollarRoute.constrained(aligned, owner: owner, leash: 3)
+        #expect(direct.adjusted == 1)
+        #expect(direct.points.first?.timestampOffsetSeconds == 22)
+        #expect(direct.points == later.points)
+        #expect(payload.toActivityMetrics().fusedDistanceMeters == 8)
+    }
+
     @Test("手表与项圈先后顺序互换，30 分钟对 60 分钟仍归并，隔离其他狗和其他会话")
     func reversedImport() throws {
         let dog = UUID(), id = UUID(), timestamp: UInt32 = 1765900800
@@ -591,5 +676,29 @@ struct CollarProtocolTests {
         let encodedDual = try encoder.encode(dualWalk)
         let decodedDual = try decoder.decode(WalkRecordDTO.self, from: encodedDual)
         #expect(decodedDual == dualWalk)
+    }
+}
+
+extension CollarProtocolTests {
+    @Test func driftAtEndOfLeashedWalkDoesNotCreateAFalseFinish() throws {
+        let owner = [location(17, 1), location(21, 4), location(39.6, 4), location(45, 5)]
+        let dog = [location(17, 0), location(21, 6), location(22, 48), location(27, 59)]
+        let clean = CollarRoute.displayPoints(dog, owner: owner, leash: 3)
+        #expect(clean == Array(dog.prefix(2)))
+        #expect(CollarRoute.displayPoints(dog, owner: owner, leash: 0) == dog)
+        #expect(CollarRoute.displayPoints(dog, owner: [], leash: 3) == dog)
+        let nearby = [location(23, 9)]
+        #expect(CollarRoute.displayPoints(nearby, owner: owner, leash: 3) == nearby)
+        var metrics = DogCollarActivityMetrics(fusedDistanceMeters: 43, restSeconds: 0, walkSeconds: 43,
+            trotSeconds: 0, sprintSeconds: 0, sprintCount: 0, maxSpeedMPS: 2)
+        metrics.gaitSamples = Data(repeating: 1, count: 43)
+        metrics.collarOffsetSeconds = 10
+        let playback = try #require(CollarTimeline(metrics: metrics, dog: clean, owner: owner))
+        #expect(playback.secondsWithoutFinalPosition == 32)
+        #expect(playback.frames.last?.state == .sniffWalk)
+        #expect(playback.frames.last?.position == nil)
+        #expect(metrics.fusedDistanceMeters == 43)
+        let interrupted = clean + [location(29, 10), location(31, 16)]
+        #expect(FootprintMap.segments(interrupted, speedLimit: 18, gapSeconds: 6).count == 2)
     }
 }

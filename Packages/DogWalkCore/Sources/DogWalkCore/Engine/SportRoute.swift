@@ -50,9 +50,16 @@ public struct SportRoute: Sendable {
     /// so never claim a confidence gain simply because two fixes agree.
     public static func fused(watch: [RoutePoint], phone: [RoutePoint], breaks: [Double],
                              family: WatchFamily = .unknown, watchOwnsWalk: Bool = true) -> [RoutePoint] {
+        fusion(watch: watch, phone: phone, breaks: breaks, family: family, watchOwnsWalk: watchOwnsWalk).points
+    }
+
+    public static func fusion(watch: [RoutePoint], phone: [RoutePoint], breaks: [Double],
+                              family: WatchFamily = .unknown, watchOwnsWalk: Bool = true)
+        -> (points: [RoutePoint], used: Int) {
+        var used = 0
         let primary = watchOwnsWalk ? watch : phone
         let other = watchOwnsWalk ? phone : watch
-        guard primary.count > 1, other.count > 1 else { return primary }
+        guard primary.count > 1, other.count > 1 else { return (primary, 0) }
         let boundaries = breaks.sorted()
         func crosses(_ start: Double, _ end: Double) -> Bool {
             boundaries.contains { start < $0 && $0 <= end }
@@ -113,6 +120,7 @@ public struct SportRoute: Sendable {
                         adjusted.latitude += (candidate.latitude - a.latitude) * weight
                         adjusted.longitude += (candidate.longitude - a.longitude) * weight
                         if supports(adjusted, between: output.last ?? primary[i-1], and: primary[i+1]) {
+                            used += 1
                             merged = adjusted
                             break
                         }
@@ -138,9 +146,10 @@ public struct SportRoute: Sendable {
                   distance(a, b) < 8 || distance(first, last) >= 2 else { continue }
             let chain = [a] + middle + [b]
             guard zip(chain, chain.dropFirst()).allSatisfy({ continuous($0, $1) }) else { continue }
+            used += middle.count
             output.append(contentsOf: middle)
         }
-        return output
+        return (output, used)
     }
 
     private static func continuous(_ l: RoutePoint, _ r: RoutePoint) -> Bool {

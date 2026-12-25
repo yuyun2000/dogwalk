@@ -183,7 +183,7 @@ struct WalkShareCardSheet: View {
     }
 
     private var place: String? {
-        [walk.placeName, walk.cityName].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+        [walk.displayPlace, walk.cityName].compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
             .first { !$0.isEmpty }
     }
 

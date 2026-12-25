@@ -64,7 +64,7 @@ struct SettingsView: View {
                     })) {
                         VStack(alignment: .leading, spacing: 4) {
                             Label("运动模式", systemImage: "figure.run")
-                            Text("提高定位频率，连接手表时可融合两端轨迹，耗电更多。无论是否开启，允许运动与健身后，定位不佳时可按步行数据估距。")
+                            Text("提高定位频率，联动 Apple Watch 辅助定位。开启健康写入并授权后，手机开遛也可接收手表心率和动态能量。耗电更多。无论是否开启，允许运动与健身后，定位不佳时可按步行数据估距。")
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -207,6 +207,14 @@ struct SettingsView: View {
                     }
 
                     LabeledContent("开放数据格式", value: "DogWalk v\(DogWalkSchema.version)")
+
+                    HStack {
+                        Label("ICP 备案号", systemImage: "checkmark.seal")
+                            .foregroundStyle(.primary)
+                        Spacer()
+                        Link(AppSettingsStore.icpFilingNumber, destination: AppSettingsStore.icpFilingURL)
+                            .font(.footnote)
+                    }
                 }
             }
             .listStyle(.insetGrouped)
@@ -561,6 +569,10 @@ struct HealthKitSettingsView: View {
                         Text(mode.shortName).tag(mode)
                     }
                 }
+                if settings.hkWriteMode != .localOnly {
+                    Text("请允许读取心率、读写动态能量。手机发起时，运动模式可唤醒手表采集。只保存设备采集的动态能量，不按心率估算千卡。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Text(settings.hkWriteMode.explanation)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -828,23 +840,30 @@ struct PrivacyPolicyView: View {
                     Text("遛狗时用定位绘制路线、计算里程、提醒结束并查询地名。「足迹」查看附近地点和设置常住地时也可按需使用定位。")
                     Text("天气提示默认开启。App 将常住地或当前位置的经纬度四舍五入到小数点后两位后向 Apple WeatherKit 请求天气。可在「常住地与提醒」中关闭。")
                 }
-                Section("3. Apple 健康（HealthKit）") {
-                    Text("经授权后才会读取或写入 Apple 健康。从健康读取的历史训练、路线、训练标识和心率单独保存在本机，排除在 App 的 CloudKit 同步与 Agent 目录之外。")
+                Section("3. Apple 健康（HealthKit）与运动计步") {
+                    Text("经授权后才会读取或写入 Apple 健康。从健康读取的历史训练、路线、训练标识、步数和平均心率单独保存在本机，排除在 App 的 CloudKit 同步与 Agent 目录之外。")
+                    Text("经「运动与健身」授权后，手机或手表可在地下室等定位不佳时用系统计步估算步行距离。")
                 }
-                Section("4. AI 定制与 Agent 开放目录（可选）") {
+                Section("4. 蓝牙项圈（可选）") {
+                    Text("仅当你主动扫描或已配对兼容蓝牙项圈时才会请求蓝牙权限，用于近场同步狗狗运动与轨迹。若你主动设置走失寻主电话，该号码仅保存在项圈本地用于离线展示，应用不读取通讯录也不上传服务器。")
+                }
+                Section("5. AI 定制与 Agent 开放目录（可选）") {
                     Text("• 你可以通过「复制提示词 → 粘贴纯 JSON」方式借助任意外部 AI 定制界面与布局，App 不直连任何大模型服务器，也不向外部发送你的健康或位置数据；若你手动将内容粘贴给第三方 AI，请自行确认对方隐私政策。")
                     Text("若开启 Agent 同步目录，导出内容取决于你选择的数据类别和位置精度。精确模式可包含实际轨迹，请检查文件夹共享范围并设置家附近隐私区。")
                 }
-                Section("5. 费用、导出与删除权") {
+                Section("6. 费用、导出与删除权") {
                     Text("当前版本免费，无内购或订阅。")
                     Text("可删除记录或导出备份。.dogwalk 文件未加密，可能含路线、照片与本机健康数据。请妥善保管，卸载 App 不会删除已导出的文件。")
                 }
-                Section("6. 完整在线文本与联系我们") {
+                Section("7. 完整在线文本与联系我们") {
                     Link(destination: AppSettingsStore.publicPrivacyPolicyURL) {
                         Label("查看完整在线隐私政策", systemImage: "safari")
                     }
                     Link(destination: AppSettingsStore.publicSupportURL) {
                         Label("技术支持与隐私联系（\(AppSettingsStore.supportEmail)）", systemImage: "envelope")
+                    }
+                    Link(destination: AppSettingsStore.icpFilingURL) {
+                        Label("ICP 备案：\(AppSettingsStore.icpFilingNumber)", systemImage: "checkmark.seal")
                     }
                 }
             }

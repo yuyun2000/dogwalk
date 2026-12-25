@@ -149,7 +149,7 @@ private actor AgentExportWorker {
             if privacy.includeRoutes, effectiveMode != .placeNameOnly, !redacted.points.isEmpty {
                 let rel = "walks/\(ym)/\(base).gpx"
                 expectedWalkFiles.insert(rel)
-                let gpx = GPXCodec.exportGPX(for: redacted)
+                let gpx = GPXCodec.exportGPX(for: redacted, includeSummary: false)
                 try writeIfChanged(Data(gpx.utf8), to: rootURL.appendingPathComponent(rel))
                 gpxRel = rel
             }

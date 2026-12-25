@@ -155,10 +155,10 @@ public enum CollarActivityState: UInt8, Codable, Equatable, Hashable, Sendable, 
     public var displayName: String {
         switch self {
         case .rest: "静止"
-        case .sniffWalk: "嗅闻慢走"
-        case .trot: "小跑"
+        case .sniffWalk: "步行"
+        case .trot: "跑动"
         case .sprint: "冲刺"
-        case .playScratch: "玩耍"
+        case .playScratch: "剧烈晃动"
         }
     }
 }
@@ -925,6 +925,14 @@ public struct CollarSessionPayload: Equatable, Hashable, Sendable {
             maxSpeedMPS: Double(maxSpeedCmps) / 100.0,
             collarDeviceName: collarDeviceName
         )
+        if flags & 8 != 0 { metrics.motionRevision = flags & 32 != 0 ? 6 : 5 }
+        if flags & 8 != 0, (1...28800).contains(durationSec), !points.isEmpty {
+            var samples = Data(repeating: 255, count: Int(durationSec))
+            for point in points where point.dtSec > 0 && point.dtSec <= durationSec {
+                samples[Int(point.dtSec) - 1] = point.activityState.rawValue
+            }
+            metrics.gaitSamples = samples
+        }
         if !points.isEmpty {
             metrics.estimatedSteps = points.reduce(0) { sum, point in
                 // Older firmware also stored raw peaks during scratching.
@@ -1298,5 +1306,19 @@ public struct CollarDataStreamAssembler: Sendable {
             let result = try CollarTransferResult.decode(assembled)
             return .transferResult(sessionId: frame.sessionId, result: result)
         }
+    }
+}
+
+/// Optional owner-only characteristic. The read response is a presence bit.
+public enum CollarFinder {
+    public static let uuid = "D06A000A-4B7A-4D57-9C31-7A6F5E8B0001"
+
+    public static func packet(_ text: String?) -> Data? {
+        guard let text else { return Data([0]) }
+        let value = text.filter { !" ()-".contains($0) }
+        let digits = value.dropFirst(value.first == "+" ? 1 : 0)
+        guard (7...15).contains(digits.utf8.count),
+              digits.utf8.allSatisfy({ (48...57).contains($0) }) else { return nil }
+        return Data([1] + Array(value.utf8))
     }
 }

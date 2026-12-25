@@ -50,6 +50,7 @@ struct ImportPreviewSummary: Identifiable, Sendable {
     let mediaEntryCount: Int
     let totalMediaBytes: UInt64
     let streamingArchiveAccess: SecurityScopedArchiveAccess?
+    var gpxSettled: Bool?
 
     var isFullBackup: Bool {
         envelope.isBackupArchive
@@ -327,6 +328,7 @@ enum TransferImportExportService {
                         dogIDs: walk.dogIDs,
                         tripID: walk.tripID,
                         placeName: walk.placeName,
+                        placeEdited: walk.placeEdited,
                         cityName: walk.cityName,
                         note: walk.note,
                         events: eventsByWalk[walk.id] ?? [],
@@ -605,6 +607,7 @@ enum TransferImportExportService {
             let mediaCount: Int
             let mediaBytes: UInt64
             let retainedAccess: SecurityScopedArchiveAccess?
+            var gpxSettled: Bool?
 
             if ext != "gpx", ext != "xml", try StreamingBackupArchiveReader.isZipArchive(at: url) {
                 let reader = try StreamingBackupArchiveReader(url: url)
@@ -621,7 +624,8 @@ enum TransferImportExportService {
                 defer { access.release() }
                 let data = try TransferFile.read(url)
                 if ext == "gpx" || ext == "xml" {
-                    let walk = try GPXCodec.parseGPX(data: data, defaultWalkerName: "代遛/外部导入")
+                    let (walk, settled) = try GPXCodec.parseWithSummary(data: data, defaultWalkerName: "代遛/外部导入")
+                    gpxSettled = settled
                     envelope = DogWalkTransferEnvelope(isFullBackup: false, walks: [walk])
                 } else {
                     envelope = try DogWalkJSON.makeDecoder().decode(DogWalkTransferEnvelope.self, from: data)
@@ -649,7 +653,8 @@ enum TransferImportExportService {
                 archiveFormatVersion: formatVersion,
                 mediaEntryCount: mediaCount,
                 totalMediaBytes: mediaBytes,
-                streamingArchiveAccess: retainedAccess
+                streamingArchiveAccess: retainedAccess,
+                gpxSettled: gpxSettled
             )
         }.value
     }
@@ -1086,6 +1091,8 @@ enum TransferImportExportService {
     /// - 严格遵循 Issue #1 隐私边界：`.healthKit` 来源记录仅写入本机隔离库 `LocalHealthWalkEntity`；
     ///   其余记录写入 `WalkEntity` 时清空 `averageHeartRate`/`hkWorkoutID`，改存入本机隔离库 `LocalHealthLinkEntity`。
     /// - 照片统一存储为独立单 Blob `MediaPhotoEntity`，避免 `[Data]` 膨胀 SQLite。
+    enum WatchImportIssue: Error { case overlapping, inconsistentID }
+
     @MainActor
     @discardableResult
     static func commitImportReturningWalkIDs(
@@ -1095,6 +1102,7 @@ enum TransferImportExportService {
         restoreSettings: Bool = false,
         forceImportTimeOverlaps: Bool = false,
         mergeWatchWithCollar: Bool = false,
+        assistance: [UUID: (received: Int, used: Int)] = [:],
         context: ModelContext
     ) throws -> [UUID] {
         // 1. 恢复或合并狗狗档案（含压缩头像）
@@ -1158,11 +1166,18 @@ enum TransferImportExportService {
         })
 
         var importedWalkIDs: [UUID] = []
+        let localRows = try context.fetch(FetchDescriptor<LocalHealthWalkEntity>())
         var upgradedIDs: [UUID: UUID] = [:]
         for var walk in envelope.walks {
+            let evidence = assistance[walk.id]
             var upgrade: WalkEntity?
             let merging = mergeWatchWithCollar && walk.source == .watch && !envelope.isBackupArchive
             if merging {
+                // A fresh Watch or a pre-upgrade placeholder has no known profile.
+                if walk.dogIDs.isEmpty || (walk.dogIDs.count == 1 && existingDogsByID[walk.dogIDs[0]] == nil) {
+                    walk.dogIDs = []
+                    for i in walk.events.indices { walk.events[i].dogID = nil }
+                }
                 let standalone = walksByID.values.filter { $0.source == .collar }.map {
                     CollarWalkCandidate(id: $0.id, startDate: $0.startDate, endDate: $0.endDate,
                                         dogIDs: $0.dogIDs, collarSessionID: $0.collarSessionIDValue)
@@ -1174,10 +1189,55 @@ enum TransferImportExportService {
             if let dup = DeduplicationEngine.findDuplicate(for: walk, against: fingerprints,
                 checkTimeOverlap: !envelope.isBackupArchive && upgrade == nil) {
                 switch dup {
-                case .exactID, .exactHealthKitID:
+                case .exactID(let id), .exactHealthKitID(let id):
+                    guard merging else { continue }
+                    let old = fingerprints.first { $0.id == id }
+                    if let previous = old?.hkWorkoutID, let next = walk.hkWorkoutID, previous != next {
+                        throw WatchImportIssue.inconsistentID
+                    }
+                    upgradedIDs[walk.id] = id
+                    walk.id = id
+                    let before = existingEventIDs.count
+                    if let local = localRows.first(where: { $0.id == id }) {
+                        // Keep the original private row and edits. Only Watch-authored
+                        // events go through the normal event import below.
+                        local.hkWorkoutID = local.hkWorkoutID ?? walk.hkWorkoutID
+                        local.averageHeartRate = local.averageHeartRate ?? walk.averageHeartRate
+                        local.stepCount = local.stepCount ?? walk.stepCount
+                        local.estimatedDistance = local.estimatedDistance ?? walk.estimatedDistance
+                        if local.dogIDs.isEmpty { local.dogIDs = walk.dogIDs }
+                        if !local.hasRoute && !walk.points.isEmpty {
+                            local.encodedRouteData = RouteCodec.encode(walk.points)
+                            let bounds = GeoMath.bounds(for: walk.points)
+                            local.minLat = bounds?.minLat
+                            local.maxLat = bounds?.maxLat
+                            local.minLon = bounds?.minLon
+                            local.maxLon = bounds?.maxLon
+                        }
+                        walk.dogIDs = local.dogIDs
+                    } else if let saved = walksByID[id] {
+                        if !saved.hasRoute && !walk.points.isEmpty { saved.updateRoute(walk.points) }
+                        let link = LocalHealthBoundary.link(for: id, in: context)
+                        LocalHealthBoundary.upsertLink(walkID: id, hkWorkoutID: link?.hkWorkoutID ?? walk.hkWorkoutID,
+                            averageHeartRate: link?.averageHeartRate ?? walk.averageHeartRate,
+                            stepCount: link?.stepCount ?? walk.stepCount,
+                            estimatedDistance: link?.estimatedDistance ?? walk.estimatedDistance, in: context)
+                        walk.dogIDs = saved.dogIDs
+                    } else { throw WatchImportIssue.inconsistentID }
+                    insertEvents(walk, envelope: envelope, overrideDogIDs: nil,
+                                 existingEventIDs: &existingEventIDs, existingExposureIDs: &existingExposureIDs,
+                                 envelopeExposureKeys: envelopeExposureKeys, in: context)
+                    if existingEventIDs.count > before {
+                        localRows.first { $0.id == id }?.updatedAt = .now
+                        walksByID[id]?.updatedAt = .now
+                        importedWalkIDs.append(id)
+                    }
                     continue
                 case .timeOverlap(let id, _):
-                    if !forceImportTimeOverlaps && !(merging && walksByID[id]?.source == .collar) { continue }
+                    if !forceImportTimeOverlaps && !(merging && walksByID[id]?.source == .collar) {
+                        if merging { throw WatchImportIssue.overlapping }
+                        continue
+                    }
                 }
             }
             if let upgrade {
@@ -1218,6 +1278,10 @@ enum TransferImportExportService {
                 in: context
             ) {
                 walksByID[insertedWalk.id] = insertedWalk
+                if let evidence, insertedWalk.source == .watch {
+                    LocalHealthBoundary.upsertLink(walkID: insertedWalk.id, helperFixes: evidence.received,
+                                                   fusedFixes: evidence.used, in: context)
+                }
             }
 
             fingerprints.append(ExistingWalkFingerprint(
@@ -1420,6 +1484,7 @@ enum TransferImportExportService {
         var insertedCloudWalk: WalkEntity? = nil
 
         if let entity = upgrade {
+            let collarStart = entity.startDate
             entity.startDate = walk.startDate
             entity.endDate = walk.endDate
             entity.activeSeconds = walk.activeSeconds
@@ -1427,7 +1492,21 @@ enum TransferImportExportService {
             entity.source = .watch
             entity.dogIDs = entity.dogIDs + dogIDs.filter { !entity.dogIDs.contains($0) }
             entity.updateRoute(walk.points)
-            entity.placeName = entity.placeName ?? walk.placeName
+            // The Watch4 file arrived first, before there was an owner track to use.
+            let aligned = CollarRoute.aligned(entity.dogRoutePoints, collarStart: collarStart,
+                                              ownerStart: walk.startDate)
+            var metrics = entity.dogActivity
+            metrics?.collarOffsetSeconds = collarStart.timeIntervalSince(walk.startDate)
+            let leash = metrics?.leashMeters ?? UserDefaults.standard.double(forKey: "collar.leashMeters")
+            let corrected = CollarRoute.constrained(aligned, owner: walk.points, leash: leash)
+            metrics?.leashMeters = leash
+            metrics?.leashCorrections = corrected.adjusted
+            entity.updateDogRoute(corrected.points)
+            entity.dogActivity = metrics
+            if entity.placeName == nil, entity.placeEdited != true {
+                entity.placeName = walk.placeName
+                entity.placeEdited = walk.placeEdited
+            }
             entity.cityName = entity.cityName ?? walk.cityName
             entity.note = entity.note ?? walk.note
             entity.updatedAt = .now
@@ -1456,6 +1535,8 @@ enum TransferImportExportService {
                 points: walk.points,
                 updatedAt: walk.updatedAt
             )
+            localWalk.stepCount = walk.stepCount
+            localWalk.estimatedDistance = walk.estimatedDistance
             context.insert(localWalk)
         } else {
             // 同步库 WalkEntity 严禁保存 HealthKit 读取的人端心率与体能训练 UUID；相关字段单独存入本机健康库。
@@ -1484,6 +1565,7 @@ enum TransferImportExportService {
                 collarSessionID: walk.collarSessionID,
                 updatedAt: walk.updatedAt
             )
+            entity.placeEdited = walk.placeEdited
             entity.photoCount = photoCount
             context.insert(entity)
             insertedCloudWalk = entity
@@ -1499,6 +1581,16 @@ enum TransferImportExportService {
             }
         }
 
+        insertEvents(walk, envelope: envelope, overrideDogIDs: overrideDogIDs,
+                     existingEventIDs: &existingEventIDs, existingExposureIDs: &existingExposureIDs,
+                     envelopeExposureKeys: envelopeExposureKeys, in: context)
+        return insertedCloudWalk
+    }
+
+    private static func insertEvents(_ walk: WalkRecordDTO, envelope: DogWalkTransferEnvelope,
+                                     overrideDogIDs: [UUID]?, existingEventIDs: inout Set<UUID>,
+                                     existingExposureIDs: inout Set<UUID>, envelopeExposureKeys: Set<String>,
+                                     in context: ModelContext) {
         for ev in walk.events where !existingEventIDs.contains(ev.id) {
             existingEventIDs.insert(ev.id)
             let resolvedDogID = envelope.eventOwner(ev, in: walk, overrideDogIDs: overrideDogIDs)
@@ -1533,8 +1625,6 @@ enum TransferImportExportService {
                 }
             }
         }
-
-        return insertedCloudWalk
     }
 
     private static func resolveAvatarData(for dog: DogProfileDTO, reader: StreamingBackupArchiveReader?) throws -> Data? {

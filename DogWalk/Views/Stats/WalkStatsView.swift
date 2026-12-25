@@ -4,6 +4,7 @@ import SwiftData
 import SwiftUI
 
 struct WalkStatsView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(AppSettingsStore.self) private var settings
 
@@ -42,7 +43,9 @@ struct WalkStatsView: View {
     }
 
     private var refreshKey: String {
-        let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
+        var changes = Hasher()
+        for walk in walks { changes.combine(walk.id); changes.combine(walk.updatedAt) }
+        let latestWalk = changes.finalize()
         let latestLocal = localHealthWalks.first?.updatedAt.timeIntervalSince1970 ?? 0
         let latestEvent = allEvents.first?.id.uuidString ?? "none"
         return "\(period.rawValue)-\(filterDogID?.uuidString ?? "all")-\(walks.count)-\(latestWalk)-\(localHealthWalks.count)-\(latestLocal)-\(allEvents.count)-\(latestEvent)-\(dogs.count)"
@@ -83,8 +86,12 @@ struct WalkStatsView: View {
                 LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
                     statTile("累计遛狗", "\(report.totalWalks) 次", detail: "覆盖 \(report.activeDaysCount) 个外出日", icon: "figure.walk")
                     statTile("总时长", ChineseFormat.duration(TimeInterval(report.totalActiveSeconds)), detail: "均次 \(report.averageWalkMinutes) 分钟", icon: "clock.fill")
-                    statTile("累计里程", ChineseFormat.distance(report.totalDistanceMeters), detail: "单次最长 \(ChineseFormat.distance(report.longestWalkMeters))", icon: "map.fill")
+                    statTile("主人里程", ChineseFormat.distance(report.totalDistanceMeters), detail: "单次最长 \(ChineseFormat.distance(report.longestWalkMeters))", icon: "map.fill")
                     statTile("排泄记录", "尿\(report.totalPees) · 便\(report.totalPoops)", detail: "含在家/阳台独立记录", icon: "leaf.fill")
+                }
+
+                if report.collar.sessions > 0 || report.collar.partial > 0 {
+                    collarCard(report.collar)
                 }
 
                 VStack(alignment: .leading, spacing: 10) {
@@ -112,6 +119,7 @@ struct WalkStatsView: View {
                         )
                         .cornerRadius(6)
                     }
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.4), value: report.dailyBuckets.map(\.activeMinutes))
                     .chartXAxis {
                         AxisMarks(values: .stride(by: .day, count: chartAxisStrideDays)) { value in
                             AxisValueLabel {
@@ -178,11 +186,76 @@ struct WalkStatsView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task(id: refreshKey) {
             cachedReport = WalkAnalyticsEngine.buildReport(
-                walks: walks.map { $0.toSummaryDTO() } + localHealthWalks.map { $0.toSummaryDTO() },
+                walks: walks.map { $0.activitySummary() } + localHealthWalks.map { $0.toSummaryDTO() },
                 events: allEvents.map { $0.toDTO() },
                 dogID: filterDogID,
                 period: period
             )
+        }
+    }
+
+    private func collarCard(_ data: CollarTotals) -> some View {
+        let states: [(String, Int, Color)] = [
+            ("静止", data.rest, .gray), ("步行", data.walk, .teal), ("跑动", data.run, .orange),
+            ("冲刺", data.sprint, .red), ("晃动", data.shake, .purple)
+        ]
+        return VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Label("狗狗活动", systemImage: "pawprint.fill").font(.headline)
+                Spacer()
+                Text("项圈记录 \(data.sessions) 次").font(.caption).foregroundStyle(.secondary)
+            }
+            if data.sessions > 0 {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 28) { collarNumbers(data) }
+                    VStack(alignment: .leading, spacing: 8) { collarNumbers(data) }
+                }
+                if data.recorded > 0 {
+                    GeometryReader { geo in
+                        HStack(spacing: 0) {
+                            ForEach(states.indices, id: \.self) { i in
+                                Rectangle().fill(states[i].2)
+                                    .frame(width: geo.size.width * CGFloat(states[i].1) / CGFloat(data.recorded))
+                            }
+                        }
+                    }.frame(height: 10).clipShape(Capsule())
+                    LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 9) {
+                        ForEach(states.indices, id: \.self) { i in
+                            HStack {
+                                Circle().fill(states[i].2).frame(width: 7, height: 7)
+                                Text(states[i].0)
+                                Spacer()
+                                Text(ChineseFormat.duration(Double(states[i].1))).monospacedDigit()
+                            }
+                        }
+                    }.font(.caption)
+                }
+                Divider()
+                HStack {
+                    Text("冲刺 \(data.bursts) 次")
+                    Spacer()
+                    if data.topSpeed > 0 { Text(String(format: "定位峰值 %.1f km/h", data.topSpeed)) }
+                }.font(.subheadline)
+                if data.measuredIntensity > 0 {
+                    Text("较强活动 \(ChineseFormat.duration(Double(data.intense))) · 含步幅估距 \(data.estimated) 次")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                if data.missingSeconds > 0 { Text("采样中断 \(data.missingSeconds) 秒").font(.caption) }
+            }
+            if data.partial > 0 {
+                Text("\(data.partial) 次缺少完整项圈数据，未计入以上合计。").font(.caption).foregroundStyle(.secondary)
+            }
+        }.warmCard(palette, padding: 16)
+    }
+
+    @ViewBuilder private func collarNumbers(_ data: CollarTotals) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("狗狗里程").font(.caption).foregroundStyle(.secondary)
+            Text(ChineseFormat.distance(data.meters)).font(.title2.bold().monospacedDigit())
+        }
+        VStack(alignment: .leading, spacing: 3) {
+            Text("估计步数 · \(data.measuredSteps) 次").font(.caption).foregroundStyle(.secondary)
+            Text(data.measuredSteps > 0 ? data.steps.formatted() : "暂无").font(.title2.bold().monospacedDigit())
         }
     }
 
@@ -196,7 +269,7 @@ struct WalkStatsView: View {
                 .foregroundStyle(selected ? palette.onAccent : palette.primaryText)
                 .overlay(Capsule().stroke(palette.cardBorder, lineWidth: selected ? 0 : 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WalkPressStyle())
     }
 
     private func statTile(_ title: String, _ value: String, detail: String, icon: String) -> some View {
@@ -205,6 +278,7 @@ struct WalkStatsView: View {
                 .font(.caption)
                 .foregroundStyle(palette.secondaryText)
             Text(value)
+                .walkNumber(value)
                 .font(.title3.bold().monospacedDigit())
                 .foregroundStyle(palette.primaryText)
                 .minimumScaleFactor(0.75)

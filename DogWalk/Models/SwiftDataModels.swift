@@ -94,6 +94,14 @@ final class WalkEntity {
     var dogIDs: [UUID] = []
     var tripID: UUID?
     var placeName: String?
+    var placeEdited: Bool?
+    var displayPlace: String? {
+        if source == .phone || source == .watch || source == .collar {
+            return WalkNaming.displayPlace(placeName, manual: placeEdited == true)
+        }
+        return placeName
+    }
+    var displayTitle: String { displayPlace ?? WalkNaming.fallback(startDate) }
     var cityName: String?
     var note: String?
     var photoAssetIDs: [String] = []
@@ -196,6 +204,49 @@ final class WalkEntity {
         return RouteCodec.decode(dogRouteData)
     }
 
+    /// Keep local previews consistent across the timeline, detail and analytics.
+    func activitySummary() -> WalkRecordDTO {
+        var summary = toSummaryDTO()
+        if let preview = collarReplay()?.toActivityMetrics() {
+            summary.dogActivity = preview
+            summary.dogDistanceMeters = preview.fusedDistanceMeters
+        }
+        return summary
+    }
+
+    // Local preview only. No writes to SwiftData, exports, CloudKit or HealthKit.
+    func collarReplay() -> CollarSessionPayload? {
+        #if DEBUG
+        guard let sid = collarSessionIDValue, dogActivity?.motionRevision == nil else { return nil }
+        let url = URL.cachesDirectory.appendingPathComponent("collar-replay-\(sid).dwck")
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size <= 42 + 16 * 28800,
+              let data = try? Data(contentsOf: url),
+              let replay = try? CollarSessionPayload.decode(data),
+              replay.matchesReplay(sessionID: sid, start: startDate, end: endDate) else { return nil }
+        return replay
+        #else
+        return nil
+        #endif
+    }
+
+    // Old records stored only the correction count, not the leash length.
+    // A new preference must never pull a free-roaming walk toward its owner.
+    func dogMapRoute(legacyLeash: Double) -> (points: [RoutePoint], adjusted: Int) {
+        let metrics = dogActivity
+        let count = metrics?.leashCorrections ?? 0
+        let leash = metrics?.leashMeters ?? (count > 0 ? legacyLeash : 0)
+        let owner = routePoints
+        let route: (points: [RoutePoint], adjusted: Int)
+        if let replay = collarReplay() {
+            route = replay.correctedRoute(owner: owner, ownerStart: startDate, leash: leash)
+        } else if metrics?.leashMeters == nil && count > 0 && (1...15).contains(leash) {
+            route = CollarRoute.constrained(dogRoutePoints, owner: owner, leash: leash)
+        } else {
+            route = (dogRoutePoints, count)
+        }
+        return (CollarRoute.displayPoints(route.points, owner: owner, leash: leash), route.adjusted)
+    }
+
     var hasDogRoute: Bool {
         guard let dogRouteData, !dogRouteData.isEmpty else { return false }
         return !dogRoutePoints.isEmpty
@@ -288,7 +339,7 @@ final class WalkEntity {
             hkWorkoutID: hkWorkoutID,
             dogIDs: dogIDs,
             tripID: tripID,
-            placeName: placeName,
+            placeName: displayPlace, placeEdited: placeEdited,
             cityName: cityName,
             note: note,
             events: events,
@@ -318,7 +369,7 @@ final class WalkEntity {
             hkWorkoutID: hkWorkoutID,
             dogIDs: dogIDs,
             tripID: tripID,
-            placeName: placeName,
+            placeName: placeName, placeEdited: placeEdited,
             cityName: cityName,
             note: note,
             events: events,
@@ -706,6 +757,16 @@ final class LocalHealthLinkEntity {
     var hkWorkoutID: UUID?
     var stepCount: Int?
     var estimatedDistance: Bool?
+    var recordedHere: Bool?
+    var helperAttempted: Bool?
+    var energyIncomplete: Bool?
+    var allowsTimeLookup: Bool { recordedHere == true || (recordedHere == nil && helperFixes != nil) }
+    var helperFixes: Int?
+    var fusedFixes: Int?
+    var watchPulseCount: Int?
+    var healthSampleCount: Int?
+    var pulseFromWorkout: Bool?
+    var pulsePauses: Data?
     var averageHeartRate: Double?
     var updatedAt: Date = Date()
 
@@ -737,6 +798,8 @@ final class LocalHealthWalkEntity {
     var activeSeconds: Int = 0
     var distanceMeters: Double = 0
     var averageHeartRate: Double?
+    var stepCount: Int?
+    var estimatedDistance: Bool?
     var walkerID: UUID?
     var walkerName: String = "我"
     var hkWorkoutID: UUID?
@@ -818,6 +881,7 @@ final class LocalHealthWalkEntity {
             endDate: endDate,
             activeSeconds: activeSeconds,
             distanceMeters: distanceMeters,
+            stepCount: stepCount, estimatedDistance: estimatedDistance,
             averageHeartRate: averageHeartRate,
             source: .healthKit,
             walkerID: walkerID,
@@ -841,6 +905,7 @@ final class LocalHealthWalkEntity {
             endDate: endDate,
             activeSeconds: activeSeconds,
             distanceMeters: distanceMeters,
+            stepCount: stepCount, estimatedDistance: estimatedDistance,
             averageHeartRate: averageHeartRate,
             source: .healthKit,
             walkerID: walkerID,
@@ -859,6 +924,27 @@ final class LocalHealthWalkEntity {
 }
 
 /// 强制守护 HealthKit 与 CloudKit 隔离边界：确保任何 HealthKit 读取的心率、训练 UUID 与历史补录记录只驻留在本机专属存储区。
+enum WatchAssignment {
+    static func assign(_ walk: WalkEntity, to dog: DogEntity, in context: ModelContext) throws {
+        guard walk.source == .watch, walk.dogIDs.isEmpty else { return }
+        let id = walk.id
+        let events = try context.fetch(FetchDescriptor<WalkEventEntity>()).filter { $0.walkID == id }
+        let exposures = try context.fetch(FetchDescriptor<SocialExposureEntity>()).filter { $0.walkID == id }
+        walk.dogIDs = [dog.id]
+        walk.updatedAt = .now
+        for exposure in exposures { exposure.dogID = dog.id }
+        for event in events {
+            event.dogID = dog.id
+            if event.type == .social, let item = event.socialItemID,
+               !exposures.contains(where: { $0.id == event.id || ($0.itemID == item && $0.date == event.timestamp) }) {
+                context.insert(SocialExposureEntity(id: event.id, dogID: dog.id, itemID: item,
+                    date: event.timestamp, reaction: event.reaction ?? .pending, walkID: id, note: event.note))
+            }
+        }
+        try context.save()
+    }
+}
+
 enum LocalHealthBoundary {
     static func upsertLink(
         walkID: UUID,
@@ -866,24 +952,36 @@ enum LocalHealthBoundary {
         averageHeartRate: Double? = nil,
         stepCount: Int? = nil,
         estimatedDistance: Bool? = nil,
+        recordedHere: Bool? = nil, helperAttempted: Bool? = nil,
+        helperFixes: Int? = nil, fusedFixes: Int? = nil,
+        watchPulseCount: Int? = nil, pauses: [DateInterval]? = nil,
         in context: ModelContext
     ) {
-        guard hkWorkoutID != nil || averageHeartRate != nil || stepCount != nil || estimatedDistance == true else { return }
+        guard hkWorkoutID != nil || averageHeartRate != nil || stepCount != nil || estimatedDistance == true || helperFixes != nil || recordedHere == true else { return }
         let links = (try? context.fetch(FetchDescriptor<LocalHealthLinkEntity>())) ?? []
+        let link: LocalHealthLinkEntity
         if let existing = links.first(where: { $0.walkID == walkID }) {
+            link = existing
             if let hkWorkoutID { existing.hkWorkoutID = hkWorkoutID }
             if let averageHeartRate { existing.averageHeartRate = averageHeartRate }
             if let stepCount { existing.stepCount = stepCount }
             if let estimatedDistance { existing.estimatedDistance = estimatedDistance }
             existing.updatedAt = .now
         } else {
-            context.insert(LocalHealthLinkEntity(
+            link = LocalHealthLinkEntity(
                 walkID: walkID,
                 hkWorkoutID: hkWorkoutID,
                 averageHeartRate: averageHeartRate,
                 stepCount: stepCount, estimatedDistance: estimatedDistance
-            ))
+            )
+            context.insert(link)
         }
+        if let recordedHere { link.recordedHere = recordedHere }
+        if let helperAttempted { link.helperAttempted = helperAttempted }
+        if let helperFixes { link.helperFixes = helperFixes }
+        if let fusedFixes { link.fusedFixes = fusedFixes }
+        if let watchPulseCount { link.watchPulseCount = watchPulseCount }
+        if let pauses { link.pulsePauses = try? JSONEncoder().encode(pauses) }
     }
 
     static func link(for walkID: UUID, in context: ModelContext) -> LocalHealthLinkEntity? {

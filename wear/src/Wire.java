@@ -6,6 +6,14 @@ import java.nio.ByteOrder;
 import java.util.zip.CRC32;
 
 final class Wire {
+    // 00 = remove. 01 = a printable, dialable number, at most 17 bytes including the opcode.
+    static String finderNumber(byte[] packet) {
+        if (packet == null || packet.length == 0) return null;
+        if (packet[0] == 0 && packet.length == 1) return "";
+        if (packet[0] != 1 || packet.length < 8 || packet.length > 17) return null;
+        String value = new String(packet, 1, packet.length - 1, java.nio.charset.StandardCharsets.US_ASCII);
+        return value.matches("[+]?[0-9]{7,15}") ? value : null;
+    }
     static ByteBuffer buffer(int n) { return wrap(new byte[n]); }
     static ByteBuffer wrap(byte[] bytes) { return ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN); }
     static int crc16(byte[] bytes, int length) {

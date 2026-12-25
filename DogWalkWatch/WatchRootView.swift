@@ -8,6 +8,7 @@ struct WatchRootView: View {
     @State private var activePage = 1
     @State private var showSocialSheet = false
     @State private var showStoolSheet = false
+    @State private var showDiscard = false
     @State private var showEndConfirmSheet = false
     @State private var showStatusDetails = false
 
@@ -31,6 +32,16 @@ struct WatchRootView: View {
                     Text("更新 iPhone 端后可在手表操作").font(.caption)
                     Button("停止辅助") { manager.declinePhoneAssistance() }
                 }
+            } else if manager.needsSaveRetry {
+                ScrollView {
+                    VStack(spacing: 8) {
+                        Label("记录尚未保存", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text("采集已停止。请腾出空间后重试。").font(.footnote)
+                        Button("重试保存") { Task { await manager.endWalk() } }
+                            .buttonStyle(.borderedProminent).disabled(manager.saving)
+                        if manager.collar.needsRetry { collarStatus }
+                    }
+                }
             } else if manager.showingWalk {
                 activeSessionView
             } else {
@@ -49,12 +60,16 @@ struct WatchRootView: View {
                 let page: WatchPageKind? = mode == "active" ? .quickLog : WatchPageKind(rawValue: mode)
                 if let page, let index = manager.watchLayout.effectivePageOrder.firstIndex(of: page) {
                     activePage = index
+                    #if targetEnvironment(simulator)
+                    showEndConfirmSheet = ProcessInfo.processInfo.arguments.contains("--demo-watch-end")
+                    #endif
                     showStatusDetails = page == .status && ProcessInfo.processInfo.arguments.contains("--demo-watch-details")
                 }
             }
             #endif
         }
         .onChange(of: manager.displayedWalkID) { _, id in
+            showDiscard = false
             showEndConfirmSheet = false
             showStoolSheet = false
             showSocialSheet = false
@@ -93,33 +108,18 @@ struct WatchRootView: View {
             .navigationTitle("便便性状")
         }
         .sheet(isPresented: $showEndConfirmSheet) {
-            VStack(spacing: 10) {
-                Text("结束并保存本次遛狗？")
-                    .font(.headline)
-                    .multilineTextAlignment(.center)
-                Text("\(ChineseFormat.duration(TimeInterval(manager.elapsedSeconds))) · \(ChineseFormat.distance(manager.distanceMeters))")
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
-                Button("确认结束保存") {
-                    showEndConfirmSheet = false
-                    Task { await manager.endWalk() }
-                }
-                .buttonStyle(.borderedProminent)
-                .tint(.red)
-
-                if !manager.assistingPhone {
-                    Button("放弃本次", role: .destructive) {
-                        showEndConfirmSheet = false
-                        Task { await manager.discardWalk() }
-                    }
-                    .buttonStyle(.bordered)
-                }
-                Button("继续遛狗") {
-                    showEndConfirmSheet = false
-                }
-                .buttonStyle(.bordered)
+            ScrollView {
+                endOptions
             }
-            .padding()
+            .alert("确定放弃本次遛狗？", isPresented: $showDiscard) {
+                Button("保留记录", role: .cancel) {}
+                Button("确定放弃", role: .destructive) {
+                    showEndConfirmSheet = false
+                    Task { await manager.discardWalk() }
+                }
+            } message: {
+                Text("放弃后无法恢复本次轨迹和打点。")
+            }
         }
         .alert("似乎已经到家？", isPresented: Binding(
             get: { manager.autoEndSuggestion != nil },
@@ -129,12 +129,37 @@ struct WatchRootView: View {
                 manager.autoEndSuggestion = nil
                 Task { await manager.endWalk() }
             }
-            Button("继续遛", role: .cancel) {
-                manager.autoEndSuggestion = nil
-            }
+            Button("继续遛", role: .cancel) { manager.autoEndSuggestion = nil }
         } message: {
             Text(manager.autoEndSuggestion?.message ?? "")
         }
+    }
+
+    private var endOptions: some View {
+        VStack(spacing: 8) {
+            Text("结束并保存本次遛狗？")
+                .font(.headline)
+                .multilineTextAlignment(.center)
+            Text("\(ChineseFormat.duration(TimeInterval(manager.elapsedSeconds))) · \(ChineseFormat.distance(manager.distanceMeters))")
+                .font(.caption.monospacedDigit())
+                .foregroundStyle(.secondary)
+            Button("确认结束保存") {
+                showEndConfirmSheet = false
+                Task { await manager.endWalk() }
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(themeAccent)
+
+            Button("返回遛狗") {
+                showEndConfirmSheet = false
+            }
+            .buttonStyle(.bordered)
+            if !manager.assistingPhone {
+                Button("放弃本次…", role: .destructive) { showDiscard = true }
+                    .buttonStyle(.bordered)
+            }
+        }
+        .padding(.horizontal, 6)
     }
 
     // MARK: - 待机首页（支持 Agent 自定义主题色、大标题与贴士）
@@ -201,9 +226,9 @@ struct WatchRootView: View {
 
                 if manager.pendingTransferCount > 0 {
                     Button {
-                        manager.flushPendingTransfers()
+                        manager.flushPendingTransfers(force: true)
                     } label: {
-                        Text("待传 iPhone：\(manager.pendingTransferCount) 条")
+                        Text("待手机确认：\(manager.pendingTransferCount) 条")
                             .font(.caption2)
                             .foregroundStyle(.orange)
                     }
@@ -224,7 +249,7 @@ struct WatchRootView: View {
 
     private var activeSessionView: some View {
         let pages = manager.watchLayout.effectivePageOrder
-        return ZStack(alignment: .top) {
+        return VStack(spacing: 1) {
             TabView(selection: $activePage) {
                 ForEach(Array(pages.enumerated()), id: \.offset) { idx, pageKind in
                     renderPage(pageKind)
@@ -234,8 +259,9 @@ struct WatchRootView: View {
             .tabViewStyle(.page)
 
             if manager.collar.needsRetry && pages.indices.contains(activePage) && pages[activePage] != .controls {
-                collarStatus.background(.black, in: Capsule())
-            } else if let toast = manager.statusToast, !isLuminanceReduced {
+                collarStatus
+            }
+            if let toast = manager.statusToast, !isLuminanceReduced {
                 Text(toast)
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.white)
@@ -296,7 +322,9 @@ struct WatchRootView: View {
                 }
             }
 
-            if !manager.assistingPhone, manager.collar.message != nil {
+            if manager.isPaused && manager.collar.confirmedRecording && !manager.assistingPhone {
+                Text("主人暂停 · 项圈仍采集").font(.caption2).foregroundStyle(.orange)
+            } else if !manager.assistingPhone, manager.collar.message != nil {
                 collarStatus
             } else if manager.assistingPhone {
                 Text(manager.isPhoneReachable ? (manager.isPaused ? "iPhone 已暂停" : "iPhone 记录中") : "等待 iPhone").font(.caption2).foregroundStyle(.secondary)
@@ -522,23 +550,23 @@ struct WatchRootView: View {
     // 手机能响应即时消息，并不代表某条记录已经传送成功。
     private var connectionSummary: String {
         if manager.assistingPhone { return manager.isPhoneReachable ? "iPhone 主记录" : "等待 iPhone" }
-        if manager.pendingTransferCount > 0 { return "待传 \(manager.pendingTransferCount) 条" }
+        if manager.pendingTransferCount > 0 { return "待确认 \(manager.pendingTransferCount) 条" }
         return manager.isPhoneReachable ? "iPhone 已连接" : "手表记录"
     }
 
     private var statusDetails: some View {
         ScrollView {
             VStack(spacing: 8) {
-                Text(manager.isPhoneReachable ? "iPhone 已连接" : "手表记录")
+                Text(connectionSummary)
                     .font(.headline)
-                Text(manager.assistingPhone ? "手表打点、暂停和结束会同步到手机，由手机保存本次遛狗。" : manager.isPhoneReachable
+                Text(manager.assistingPhone ? (manager.isPhoneReachable ? "手表打点、暂停和结束会同步到手机，由手机保存本次遛狗。" : "暂时联系不上 iPhone，请在手机上确认记录和操作。") : manager.isPhoneReachable
                      ? "保存本次遛狗后，手表会自动发送记录。"
                      : "暂时联系不上 iPhone。保存后手表会自动尝试发送。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 if manager.pendingTransferCount > 0 {
-                    Button("待传 \(manager.pendingTransferCount) 条 · 重试") {
-                        manager.flushPendingTransfers()
+                    Button("待确认 \(manager.pendingTransferCount) 条 · 重试") {
+                        manager.flushPendingTransfers(force: true)
                     }
                     .tint(.orange)
                 }

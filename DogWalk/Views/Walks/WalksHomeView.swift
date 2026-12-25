@@ -9,6 +9,9 @@ private struct HomeLayoutRow: Identifiable {
 }
 
 struct WalksHomeView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showProgress = false
+    @State private var showWeek = false
     @Binding var showActiveWalkSheet: Bool
     var onSwitchTab: (AppTabKind) -> Void = { _ in }
 
@@ -20,6 +23,7 @@ struct WalksHomeView: View {
 
     @Query(sort: \DogEntity.createdAt) private var dogs: [DogEntity]
     @Query(sort: \WalkEntity.startDate, order: .reverse) private var walks: [WalkEntity]
+    @Query private var healthLinks: [LocalHealthLinkEntity]
     @Query(sort: \LocalHealthWalkEntity.startDate, order: .reverse) private var localHealthWalks: [LocalHealthWalkEntity]
     @Query(sort: \WalkEventEntity.timestamp, order: .reverse) private var allEvents: [WalkEventEntity]
     @Query(sort: \WeightEntryEntity.date) private var allWeights: [WeightEntryEntity]
@@ -31,6 +35,7 @@ struct WalksHomeView: View {
     @State private var secondaryPage: HomeNavigation.Page?
     #if DEBUG
     @State private var showDemoShare = false
+    @State private var showDemoCollar = false
     #endif
     @State private var firstDogName = ""
     @State private var showPoopPickerSheet = false
@@ -56,7 +61,8 @@ struct WalksHomeView: View {
     }
 
     private var activeDog: DogEntity? {
-        dogs.first { $0.id == settings.selectedDogID } ?? dogs.first
+        if session.isRecording, let id = session.activeDogIDs.first { return dogs.first { $0.id == id } }
+        return dogs.first { $0.id == settings.selectedDogID } ?? dogs.first
     }
 
     private func matchesActiveDog(_ walk: WalkEntity) -> Bool {
@@ -150,6 +156,64 @@ struct WalksHomeView: View {
         }
     }
 
+    @State private var discardReview: UUID?
+    @AppStorage("energyUpgradeSeen.v1") private var energyUpgradeSeen = false
+
+    @ViewBuilder private var watchInbox: some View {
+        if !energyUpgradeSeen, !session.isRecording, settings.hkWriteMode != .localOnly,
+           !DogWalkModelContainer.isStoreDemoMode, HealthKitManager.shared.needsEnergyUpgrade {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("让新训练显示动态千卡").font(.headline)
+                Text("允许读写动态能量后，可把手表采集到的千卡关联到新训练。也可以稍后在设置中授权。").font(.subheadline)
+                HStack {
+                    Button("检查健康授权") {
+                        Task { if await HealthKitManager.shared.requestAuthorization() { energyUpgradeSeen = true } }
+                    }
+                    Spacer()
+                    Button("稍后") { energyUpgradeSeen = true }
+                }
+            }.warmCard(palette)
+        }
+        ForEach(session.pendingWatchReviews.keys.sorted(by: { $0.uuidString < $1.uuidString }), id: \.self) { id in
+            if let date = session.pendingWatchReviews[id] {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("手表记录待核对").font(.headline)
+                    Text("\(ChineseFormat.dateTime(date)) 与已有散步时间重叠，暂未计入统计。")
+                    Button("是不同的两趟，分别保存") { session.resolveWatchReview(id, keepBoth: true) }
+                    Button("只留原记录…") { discardReview = id }
+                }.warmCard(palette)
+            }
+        }
+        .confirmationDialog("丢弃这份待核对的手表记录及其中的打点？", isPresented: Binding(
+            get: { discardReview != nil }, set: { if !$0 { discardReview = nil } }
+        ), titleVisibility: .visible, presenting: discardReview) { id in
+            Button("丢弃手表副本", role: .destructive) { session.resolveWatchReview(id, keepBoth: false) }
+        }
+        ForEach(walks.filter { $0.source == .watch && $0.dogIDs.isEmpty }) { walk in
+            VStack(alignment: .leading, spacing: 8) {
+                Text("手表散步待认领 · \(ChineseFormat.dateTime(walk.startDate))").font(.headline)
+                if dogs.isEmpty {
+                    Text("先在狗狗页添加档案，再回来认领。")
+                } else {
+                    Menu("为这趟散步和打点选择狗狗") {
+                        ForEach(dogs) { dog in
+                            Button(dog.name) {
+                                do {
+                                    let writer = ModelContext(context.container)
+                                    writer.autosaveEnabled = false
+                                    guard let record = writer.model(for: walk.persistentModelID) as? WalkEntity,
+                                          let owner = writer.model(for: dog.persistentModelID) as? DogEntity else { return }
+                                    try WatchAssignment.assign(record, to: owner, in: writer)
+                                    session.afterDataChanged(context: context)
+                                } catch { session.statusBanner = "认领失败，请重试。" }
+                            }
+                        }
+                    }
+                }
+            }.warmCard(palette)
+        }
+    }
+
     private var reportRefreshKey: String {
         let latestWalk = walks.first?.updatedAt.timeIntervalSince1970 ?? 0
         let latestLocal = localHealthWalks.first?.updatedAt.timeIntervalSince1970 ?? 0
@@ -169,6 +233,7 @@ struct WalksHomeView: View {
                         statusBannerView(banner)
                     }
 
+                    watchInbox
                     // 声明式 SDUI 布局引擎：支持用户与 Agent 决定元素、子元素、顺序、双列并排与自定义卡片
                     ForEach(packedLayoutRows) { row in
                         if row.modules.count == 2 {
@@ -202,6 +267,11 @@ struct WalksHomeView: View {
                 ThemeAndLayoutSettingsView()
             }
             #if DEBUG
+            .navigationDestination(isPresented: $showDemoCollar) {
+                if let demo = walks.first(where: { $0.dogActivity?.gaitSamples != nil }) {
+                    WalkDetailView(walk: demo)
+                }
+            }
             .sheet(isPresented: $showDemoShare) {
                 if let walk = walks.first(where: { $0.routePoints.count > 1 }) {
                     WalkShareCardSheet(walk: walk, events: eventsByWalkID[walk.id] ?? [], dogs: dogs)
@@ -212,6 +282,7 @@ struct WalksHomeView: View {
                     try? await Task.sleep(for: .milliseconds(500))
                     switch target {
                     case "shareCard": showDemoShare = true
+                    case "collarDetail": showDemoCollar = true
                     case "openDogs": performAgentAction(.openDogs)
                     case "openFootprints": performAgentAction(.openFootprints)
                     case "stats":
@@ -288,7 +359,9 @@ struct WalksHomeView: View {
     @ToolbarContentBuilder
     private var homeToolbar: some ToolbarContent {
         ToolbarItem(placement: .topBarLeading) {
-            if dogs.count > 1 {
+            if session.isRecording {
+                Label(session.activeDogName, systemImage: "pawprint.fill").font(.subheadline)
+            } else if dogs.count > 1 {
                 Menu {
                     ForEach(dogs) { dog in
                         Button {
@@ -657,13 +730,17 @@ struct WalksHomeView: View {
             .foregroundStyle(palette.primaryText)
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("\(minutes)")
+                    .walkNumber(minutes)
                     .font(hero ? .largeTitle.bold() : .title2.bold())
                     .foregroundStyle(palette.accent)
                 Text("/ \(goal) 分钟").font(.subheadline).foregroundStyle(palette.secondaryText)
             }
             .monospacedDigit()
             if !config.isElementHidden("ringGauge") {
-                ProgressView(value: min(1, Double(minutes) / Double(goal)))
+                let fraction = showProgress || reduceMotion ? min(1, Double(minutes) / Double(goal)) : 0
+                ProgressView(value: fraction)
+                    .animation(reduceMotion ? nil : .smooth(duration: 0.55), value: fraction)
+                    .onAppear { showProgress = true }
                     .progressViewStyle(.linear)
                     .tint(palette.accent)
                     .accessibilityLabel("今日遛狗进度")
@@ -915,12 +992,15 @@ struct WalksHomeView: View {
                 Chart(report.dailyBuckets) { bucket in
                     BarMark(
                         x: .value("日", bucket.date, unit: .day),
-                        y: .value("分钟", bucket.activeMinutes > 0 ? Double(bucket.activeMinutes) : maxMinutes * 0.14)
+                        y: .value("分钟", showWeek || reduceMotion ? (bucket.activeMinutes > 0 ? Double(bucket.activeMinutes) : maxMinutes * 0.14) : 0)
                     )
                     .foregroundStyle(bucket.activeMinutes > 0 ? palette.accent : palette.innerChip)
                     .cornerRadius(4)
                 }
                 .chartYScale(domain: 0...maxMinutes)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.5), value: showWeek)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.36), value: report.dailyBuckets.map(\.activeMinutes))
+                .onAppear { showWeek = true }
                 .chartXAxis {
                     AxisMarks(values: .stride(by: .day)) { value in
                         AxisValueLabel {
@@ -938,7 +1018,7 @@ struct WalksHomeView: View {
             }
             .warmCard(palette, padding: 14, shape: config.shape)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WalkPressStyle())
     }
 
     // MARK: - 8. 新增内置快览卡：狗狗体态与社会化快览 / 足迹快览
@@ -1227,6 +1307,7 @@ struct WalksHomeView: View {
                             } label: {
                                 WalkTimelineRow(
                                     walk: walk,
+                                    link: healthLinks.first { $0.walkID == walk.id },
                                     events: groupedEvents[walk.id] ?? [],
                                     dogs: dogs,
                                     palette: palette,
@@ -1290,6 +1371,7 @@ struct WalksHomeView: View {
 
 struct WalkTimelineRow: View {
     let walk: WalkEntity
+    let link: LocalHealthLinkEntity?
     let events: [WalkEventEntity]
     let dogs: [DogEntity]
     let palette: DogWalkThemePalette
@@ -1305,7 +1387,7 @@ struct WalkTimelineRow: View {
         VStack(alignment: .leading, spacing: 10) {
             (narrow ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .top))) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(walk.placeName?.isEmpty == false ? walk.placeName! : (walk.cityName ?? "户外遛狗"))
+                    Text(walk.displayTitle)
                         .font(.subheadline.weight(.semibold))
                         .foregroundStyle(palette.primaryText)
                     let metaParts = [
@@ -1326,7 +1408,7 @@ struct WalkTimelineRow: View {
                             .accessibilityLabel("包含照片")
                     }
                     if !hiddenElements.contains("sourceBadge") {
-                        Text(walk.source.displayName)
+                        Text(walk.source.displayName + (walk.source == .phone || walk.source == .watch ? " 发起" : ""))
                             .font(.caption2.weight(.medium))
                             .padding(.horizontal, 8)
                             .padding(.vertical, 3)
@@ -1338,7 +1420,7 @@ struct WalkTimelineRow: View {
 
             (narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 5)) : AnyLayout(HStackLayout(spacing: 16))) {
                 Label(ChineseFormat.duration(TimeInterval(walk.activeSeconds)), systemImage: "clock")
-                Label(ChineseFormat.distance(walk.distanceMeters), systemImage: "figure.walk")
+                if walk.source != .collar { Label(ChineseFormat.distance(walk.distanceMeters), systemImage: "figure.walk") }
                 if !hiddenElements.contains("pottyCounts") {
                     let peeCount = events.filter { $0.type == .pee }.count
                     let poopCount = events.filter { $0.type == .poop }.count
@@ -1358,6 +1440,33 @@ struct WalkTimelineRow: View {
             }
             .font(.caption.monospacedDigit())
             .foregroundStyle(palette.secondaryText)
+            if !hiddenElements.contains("sourceBadge") {
+                let summary = walk.activitySummary()
+                let helper = walk.source == .watch ? "iPhone" : "Apple Watch"
+                let hasPulse = link?.pulseFromWorkout == true || (link?.watchPulseCount ?? 0) > 0 || (link?.healthSampleCount ?? 0) > 0
+                let assisted = (link?.helperFixes ?? 0) > 0
+                if assisted || hasPulse || summary.dogActivity != nil || walk.dogDistanceMeters != nil {
+                    Divider()
+                    (narrow ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(spacing: 12))) {
+                        if assisted || hasPulse {
+                            let workoutOnly = link?.pulseFromWorkout == true && !assisted
+                            let source = workoutOnly ? "Apple 健康" : helper
+                            let evidence = (link?.fusedFixes ?? 0) > 0 ? "已融合" : (assisted ? "辅助定位" : "心率")
+                            Label(source + " · " + evidence,
+                                  systemImage: workoutOnly ? "heart" : (walk.source == .watch ? "iphone" : "applewatch"))
+                            if hasPulse, let bpm = link?.averageHeartRate {
+                                Label("\(Int(bpm.rounded()))", systemImage: "heart.fill").foregroundStyle(.pink)
+                            }
+                        }
+                        if let activity = summary.dogActivity {
+                            Label("项圈 " + ChineseFormat.distance(activity.fusedDistanceMeters), systemImage: "pawprint.fill")
+                                .foregroundStyle(palette.accent)
+                        } else if walk.dogDistanceMeters != nil {
+                            Label("项圈 · 部分数据", systemImage: "pawprint")
+                        }
+                    }.font(.caption.weight(.medium)).foregroundStyle(palette.secondaryText)
+                }
+            }
         }
         .warmCard(palette, padding: 14, shape: cardShape)
     }

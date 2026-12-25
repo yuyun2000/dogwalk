@@ -15,19 +15,26 @@ public enum GPXCodec {
         }
     }
 
-    public static func exportGPX(for walk: WalkRecordDTO) -> String {
+    public static func exportGPX(for walk: WalkRecordDTO, includeSummary: Bool = true) -> String {
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
 
         let title = xmlEscape(walk.placeName ?? "遛狗记录")
         var lines: [String] = [
             #"<?xml version="1.0" encoding="UTF-8"?>"#,
-            #"<gpx version="1.1" creator="带狗去 (DogWalk)" xmlns="http://www.topografix.com/GPX/1/1">"#,
+            #"<gpx version="1.1" creator="带狗去 (DogWalk)" xmlns="http://www.topografix.com/GPX/1/1" xmlns:dw="urn:dogwalk:summary:1">"#,
             "  <metadata>",
             "    <name>\(title)</name>",
             "    <time>\(formatter.string(from: walk.startDate))</time>",
             "  </metadata>"
         ]
+
+        if includeSummary, walk.distanceMeters.isFinite, walk.distanceMeters >= 0 {
+            let start = formatter.string(from: walk.startDate)
+            let end = formatter.string(from: walk.endDate)
+            lines.insert(#"    <extensions><dw:summary meters="\#(walk.distanceMeters)" seconds="\#(walk.activeSeconds)" start="\#(start)" end="\#(end)" points="\#(walk.points.count)"/></extensions>"#,
+                         at: lines.count - 1)
+        }
 
         // 导出的事件点作为 GPX Waypoint
         for event in walk.events {
@@ -63,6 +70,10 @@ public enum GPXCodec {
     }
 
     public static func parseGPX(data: Data, defaultWalkerName: String = "外部导入") throws -> WalkRecordDTO {
+        try parseWithSummary(data: data, defaultWalkerName: defaultWalkerName).walk
+    }
+
+    public static func parseWithSummary(data: Data, defaultWalkerName: String = "外部导入") throws -> (walk: WalkRecordDTO, settled: Bool) {
         let delegate = GPXParserDelegate()
         let parser = XMLParser(data: data)
         parser.shouldProcessNamespaces = true
@@ -84,8 +95,18 @@ public enum GPXCodec {
             : segments
 
         let allTimed = orderedSegments.flatMap { $0 }.compactMap(\.time)
-        let start = allTimed.min() ?? Date()
-        let end = allTimed.max() ?? start
+        let earliest = allTimed.min() ?? Date()
+        let latest = allTimed.max() ?? earliest
+        let summary = delegate.summary.flatMap { value -> GPXParserDelegate.Summary? in
+            let duration = value.end.timeIntervalSince(value.start)
+            guard allHaveTime, delegate.summaryCount == 1, value.count == flatRaw.count,
+                  value.start <= earliest, latest <= value.end.addingTimeInterval(1),
+                  (0...604800).contains(duration), value.seconds >= 0, Double(value.seconds) <= duration + 1,
+                  value.meters.isFinite, (0...max(100, duration * 12)).contains(value.meters) else { return nil }
+            return value
+        }
+        let start = summary?.start ?? earliest
+        let end = summary?.end ?? latest
 
         var allPoints: [RoutePoint] = []
         var totalDistance = 0.0
@@ -137,12 +158,12 @@ public enum GPXCodec {
             )
         }
 
-        return WalkRecordDTO(
+        let walk = WalkRecordDTO(
             id: walkID,
             startDate: start,
             endDate: end > start ? end : start.addingTimeInterval(Double(activeSeconds)),
-            activeSeconds: max(1, activeSeconds),
-            distanceMeters: totalDistance,
+            activeSeconds: summary?.seconds ?? max(1, activeSeconds),
+            distanceMeters: summary?.meters ?? totalDistance,
             source: .importFile,
             walkerName: defaultWalkerName,
             placeName: delegate.trackName ?? delegate.metadataName,
@@ -150,6 +171,7 @@ public enum GPXCodec {
             points: allPoints,
             bounds: GeoMath.bounds(for: allPoints)
         )
+        return (walk, summary != nil)
     }
 
     private static func formatCoord(_ value: Double) -> String {
@@ -172,6 +194,16 @@ public enum GPXCodec {
 }
 
 private final class GPXParserDelegate: NSObject, XMLParserDelegate {
+    struct Summary {
+        let meters: Double
+        let seconds: Int
+        let start: Date
+        let end: Date
+        let count: Int
+    }
+    var summary: Summary?
+    var summaryCount = 0
+
     struct RawPoint {
         var lat: Double
         var lon: Double
@@ -223,6 +255,14 @@ private final class GPXParserDelegate: NSObject, XMLParserDelegate {
         elementStack.append(name)
         currentText = ""
 
+        if namespaceURI == "urn:dogwalk:summary:1", elementStack == ["gpx", "metadata", "extensions", "summary"] {
+            summaryCount += 1
+            if let meters = Double(attributeDict["meters"] ?? ""), let seconds = Int(attributeDict["seconds"] ?? ""),
+               let start = parseDate(attributeDict["start"] ?? ""), let end = parseDate(attributeDict["end"] ?? ""),
+               let count = Int(attributeDict["points"] ?? "") {
+                summary = Summary(meters: meters, seconds: seconds, start: start, end: end, count: count)
+            }
+        }
         if name == "extensions" {
             extensionDepth += 1
             return

@@ -6,6 +6,7 @@ import SwiftUI
 import UIKit
 
 struct ActiveWalkView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
     @Environment(AppSettingsStore.self) private var settings
@@ -17,6 +18,8 @@ struct ActiveWalkView: View {
     @State private var showPoopSheet = false
     @State private var showSocialSheet = false
     @State private var showEndConfirm = false
+    @State private var discardID: UUID?
+    @State private var showDiscard = false
     @State private var finishNote = ""
     @State private var finishSummaryText = ""
 
@@ -29,40 +32,20 @@ struct ActiveWalkView: View {
         (session.locationAuthStatus == .denied || session.locationAuthStatus == .restricted)
     }
 
+    @Environment(\.dynamicTypeSize) private var textSize
+    private var large: Bool { textSize >= .xxLarge }
+    private var row: AnyLayout {
+        large ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+    }
+
     var body: some View {
         NavigationStack {
-            VStack(spacing: 0) {
-                if let notice = session.recordingNotice {
-                    HStack(spacing: 8) {
-                        Label(notice, systemImage: "info.circle")
-                            .font(.footnote)
-                        Spacer()
-                        if session.activeSource == .watch {
-                            Button("退出手机同步") {
-                                Task {
-                                    await session.detachWatchMirror()
-                                    dismiss()
-                                }
-                            }
-                            .font(.caption.weight(.semibold))
-                            .buttonStyle(.bordered)
-                            .controlSize(.mini)
-                        }
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.card)
+            Group {
+                if large {
+                    ScrollView { recordingContent }
+                } else {
+                    recordingContent
                 }
-                if isLocationDenied {
-                    locationDeniedBanner
-                }
-                ActiveWalkLiveMapView(
-                    camera: $camera,
-                    accent: palette.accent,
-                    homeCoordinate: settings.homeCoordinate,
-                    homeLabel: settings.homeLabel
-                )
-                controlsPanel
             }
             .dogWalkCanvas(palette)
             .navigationTitle("遛狗中 · \(session.activeDogName)")
@@ -96,15 +79,25 @@ struct ActiveWalkView: View {
                         if !session.isRecording { dismiss() }
                     }
                 }
-                Button("放弃本次", role: .destructive) {
-                    Task {
-                        await session.discardActiveWalk()
-                        if !session.isRecording { dismiss() }
-                    }
+                Button("放弃本次…", role: .destructive) {
+                    discardID = session.activeWalkID
+                    showDiscard = true
                 }
                 Button("继续遛", role: .cancel) {}
             } message: {
                 Text(finishSummaryText)
+            }
+            .alert("确定放弃本次遛狗？", isPresented: $showDiscard) {
+                Button("保留记录", role: .cancel) {}
+                Button("确定放弃", role: .destructive) {
+                    Task {
+                        guard discardID != nil, discardID == session.activeWalkID else { return }
+                        await session.discardActiveWalk()
+                        if !session.isRecording { dismiss() }
+                    }
+                }
+            } message: {
+                Text("放弃后无法恢复本次轨迹和打点。")
             }
             .alert("看起来已经到家？", isPresented: Binding(
                 get: { session.autoEndSuggestion != nil },
@@ -126,8 +119,45 @@ struct ActiveWalkView: View {
         }
     }
 
+    private var recordingContent: some View {
+        VStack(spacing: 0) {
+            if let notice = session.recordingNotice {
+                row {
+                    Label(notice, systemImage: "info.circle")
+                        .font(.footnote)
+                    Spacer()
+                    if session.activeSource == .watch {
+                        Button("退出手机同步") {
+                            Task {
+                                await session.detachWatchMirror()
+                                dismiss()
+                            }
+                        }
+                        .font(.caption.weight(.semibold))
+                        .buttonStyle(.bordered)
+                        .controlSize(.mini)
+                    }
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.card)
+            }
+            if isLocationDenied {
+                locationDeniedBanner
+            }
+            ActiveWalkLiveMapView(
+                camera: $camera,
+                accent: palette.accent,
+                homeCoordinate: settings.homeCoordinate,
+                homeLabel: settings.homeLabel
+            )
+            .frame(minHeight: large ? 190 : 90)
+            controlsPanel
+        }
+    }
+
     private var locationDeniedBanner: some View {
-        HStack(spacing: 10) {
+        row {
             Image(systemName: "location.slash.fill")
                 .foregroundStyle(.orange)
             Text("未开启定位，无法绘制轨迹。允许运动与健身后仍可计步估距。")
@@ -152,14 +182,14 @@ struct ActiveWalkView: View {
         let peeCount = session.activeEvents.filter { $0.type == .pee }.count
         let poopCount = session.activeEvents.filter { $0.type == .poop }.count
         let socialCount = session.activeEvents.filter { $0.type == .social }.count
-        let waterCount = session.activeEvents.filter { $0.type == .note && $0.note == "喝水" }.count
+        let waterCount = session.activeEvents.filter { $0.type == .note && ($0.note == "喝水" || $0.note == "中途喝水") }.count
 
         return VStack(spacing: 14) {
             // 独立子视图承接每秒计时刷新，避免每秒重建上方 MapKit 视图
             ActiveWalkTelemetryHeader(palette: palette)
 
             // 单手超大打点按钮（含喝水，与 Watch 端保持一致）
-            HStack(spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: large ? 2 : 4), spacing: 8) {
                 bigEventButton(
                     title: "尿尿",
                     count: peeCount,
@@ -198,18 +228,24 @@ struct ActiveWalkView: View {
             }
 
             // 暂停 / 结束控制
-            HStack(spacing: 12) {
+            row {
                 Button {
                     session.togglePause()
                 } label: {
-                    Label(session.isPaused ? "继续" : "暂停", systemImage: session.isPaused ? "play.fill" : "pause.fill")
+                    HStack {
+                        Image(systemName: session.isPaused ? "play.fill" : "pause.fill")
+                            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                        Text(session.isPaused ? "继续" : "暂停")
+                    }
                         .font(.headline)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 14)
-                        .background(palette.innerChip, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        .foregroundStyle(palette.primaryText)
+                        .background(session.isPaused ? palette.accent : palette.innerChip,
+                                    in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                        .foregroundStyle(session.isPaused ? palette.onAccent : palette.primaryText)
+                        .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: session.isPaused)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WalkPressStyle())
 
                 Button {
                     finishSummaryText = "时长 \(ChineseFormat.duration(TimeInterval(session.activeElapsedSeconds)))，距离 \(ChineseFormat.distance(session.activeDistanceMeters))。"
@@ -222,7 +258,7 @@ struct ActiveWalkView: View {
                         .background(Color.red, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                         .foregroundStyle(.white)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(WalkPressStyle())
             }
         }
         .padding(18)
@@ -237,17 +273,18 @@ struct ActiveWalkView: View {
             VStack(spacing: 5) {
                 Image(systemName: icon)
                     .font(.headline)
+                    .symbolEffect(.bounce, value: reduceMotion ? 0 : count)
                 Text(count > 0 ? "\(title) \(count)" : title)
                     .font(.caption.weight(.semibold))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
+                    .walkNumber(count)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 13)
             .background(tint.opacity(0.13), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             .foregroundStyle(tint)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WalkPressStyle())
         .accessibilityLabel("记录\(title)，本次已记录 \(count) 次")
     }
 }
@@ -263,9 +300,9 @@ private struct ActiveWalkLiveMapView: View {
     @Environment(CollarBLEManager.self) private var collar
 
     var body: some View {
-        let parts = FootprintMap.segments(session.activePoints)
-        let dogCoords = session.activeDogPoints
-            .map(\.mapDisplayCoordinate)
+        let parts = FootprintMap.segments(session.activePoints).map { $0.map(\.mapDisplayCoordinate) }
+        let dogParts = FootprintMap.segments(session.activeDogPoints, speedLimit: 18, gapSeconds: 6)
+        let stale = !collar.isConnected || (collar.lastDogFix?.timeIntervalSinceNow ?? -100) < -15
         Map(position: $camera) {
             UserAnnotation()
             if let home = homeCoordinate, home.isValid {
@@ -274,33 +311,25 @@ private struct ActiveWalkLiveMapView: View {
                 }
             }
             ForEach(parts.indices, id: \.self) { index in
-                MapPolyline(coordinates: parts[index].map(\.mapDisplayCoordinate))
+                MapPolyline(coordinates: parts[index])
+                    .stroke(.white.opacity(0.85), style: StrokeStyle(lineWidth: 6.5, lineCap: .round, lineJoin: .round))
+                MapPolyline(coordinates: parts[index])
                     .stroke(accent, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
             }
-            if dogCoords.count > 1 {
-                MapPolyline(coordinates: dogCoords)
+            ForEach(dogParts.indices, id: \.self) { i in
+                MapPolyline(coordinates: dogParts[i].map(\.mapDisplayCoordinate))
                     .stroke(Color.orange, style: StrokeStyle(lineWidth: 4, lineCap: .round, lineJoin: .round))
             }
-            if let latestDog = dogCoords.last {
+            if let latestDog = dogParts.last?.last?.mapDisplayCoordinate {
                 Annotation(session.activeDogName, coordinate: latestDog) {
-                    Image(systemName: "pawprint.fill")
-                        .font(.caption.bold())
-                        .foregroundStyle(.white)
-                        .padding(7)
-                        .background(Color.orange, in: Circle())
-                        .overlay(Circle().stroke(.white, lineWidth: 2))
-                        .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                    WalkMapBadge(symbol: "pawprint.fill", tint: stale ? .gray : .orange, size: 29)
                 }
             }
             ForEach(session.activeEvents) { ev in
                 if let lat = ev.latitude, let lon = ev.longitude {
                     let displayCoord = GeoCoordinate(latitude: lat, longitude: lon).mapDisplayCoordinate
                     Annotation(ev.type.displayName, coordinate: displayCoord) {
-                        Image(systemName: ev.type.systemImage)
-                            .font(.caption.bold())
-                            .foregroundStyle(.white)
-                            .padding(6)
-                            .background(eventColor(ev.type), in: Circle())
+                        WalkMapBadge(symbol: ev.type.systemImage, tint: ev.type.mapTint)
                     }
                 }
             }
@@ -337,20 +366,11 @@ private struct ActiveWalkLiveMapView: View {
         }
         .frame(maxHeight: .infinity)
     }
-
-    private func eventColor(_ type: WalkEventType) -> Color {
-        switch type {
-        case .pee: .blue
-        case .poop: .brown
-        case .social: .purple
-        case .photo: .orange
-        case .note: .cyan
-        }
-    }
 }
 
 /// 隔离高频 1Hz 计时与幼犬上限提示刷新作用域。
 private struct ActiveWalkTelemetryHeader: View {
+    @Environment(\.dynamicTypeSize) private var textSize
     let palette: DogWalkThemePalette
     @Environment(WalkSessionManager.self) private var session
     @Environment(CollarBLEManager.self) private var collar
@@ -361,11 +381,17 @@ private struct ActiveWalkTelemetryHeader: View {
                 capBanner(capMinutes: cap)
             }
 
+            if let notice = session.watchAssistanceNotice {
+                Label(notice, systemImage: "applewatch")
+                    .font(.caption).foregroundStyle(palette.secondaryText)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             if collar.isConnected || session.activeCollarSessionID != nil {
                 collarTelemetryStrip
             }
 
-            HStack(alignment: .firstTextBaseline) {
+            let layout = textSize >= .xxLarge ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+            layout {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.isPaused ? "遛狗时长（已暂停）" : "遛狗时长")
                         .font(.caption)
@@ -376,7 +402,7 @@ private struct ActiveWalkTelemetryHeader: View {
                         .monospacedDigit()
                 }
                 Spacer()
-                VStack(alignment: .trailing, spacing: 2) {
+                VStack(alignment: textSize >= .xxLarge ? .leading : .trailing, spacing: 2) {
                     Text(session.estimatedDistance ? "距离 · 含计步估算" : "距离")
                         .font(.caption)
                         .foregroundStyle(palette.secondaryText)
@@ -438,6 +464,7 @@ private struct ActiveWalkTelemetryHeader: View {
         let statusPrefix: String = {
             if !collar.isConnected { return "项圈未连接" }
             if status?.mode == .savePending { return "待保存，请勿断电" }
+            if recording && session.isPaused { return "主人已暂停 · 项圈仍在采集" }
             if recording, let status {
                 return status.recordingLabel(expected: session.activeCollarSessionID, diagnostic: collar.gpsDiagnostic)
             }
@@ -455,6 +482,9 @@ private struct ActiveWalkTelemetryHeader: View {
                 Text(statusPrefix)
                     .font(.caption.weight(.medium))
                     .foregroundStyle(palette.primaryText)
+                if let fix = collar.lastDogFix, !recording || fix.timeIntervalSinceNow < -15 {
+                    Text("项圈上次定位 \(ChineseFormat.timeOnly(fix))").font(.caption2).foregroundStyle(.secondary)
+                }
                 if recording || dogDist > 0 {
                     Text(collarSummaryText(dogDist: dogDist, steps: recording ? collar.liveDogSteps : nil,
                                            sprints: sprints, battery: battery))

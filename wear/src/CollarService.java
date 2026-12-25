@@ -18,11 +18,12 @@ import java.util.Locale;
 public final class CollarService extends Service implements SensorEventListener, LocationListener, CollarRadio.Host {
     static final String VISIBLE = "visible";
     static final class ViewState {
-        final boolean recording, estimated;
+        final boolean recording, estimated, watchOwned;
         final int elapsed, meters, steps, pending;
         final String gps, sensors, link, message;
         ViewState(Walk walk, int pending, String gps, String sensors, String link, String message) {
             recording = walk != null;
+            watchOwned = recording && walk.watchOwned;
             estimated = recording && walk.estimated;
             elapsed = recording ? walk.seconds : 0;
             meters = recording ? (int)Math.round(walk.meters) : 0;
@@ -201,6 +202,7 @@ public final class CollarService extends Service implements SensorEventListener,
         catch (RuntimeException e) { end("请检查定位和传感器"); }
     }
     private void collect() {
+        walk.watchOwned = new File(walk.folder, "watch").exists();
         latest = null; accel = gyro = 0; rates = "IMU 启动中"; message = "";
         lastRate = SystemClock.elapsedRealtimeNanos();
         wake.acquire((Walk.LIMIT + 60L)*1000);

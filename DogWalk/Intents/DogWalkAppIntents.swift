@@ -120,7 +120,7 @@ struct LogPeeIntent: AppIntent {
         let dogs = (try? context.fetch(FetchDescriptor<DogEntity>())) ?? []
         let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
 
-        guard WalkSessionManager.shared.logQuickEvent(type: .pee, dogID: target?.id, note: note) != nil else {
+        guard WalkSessionManager.shared.logQuickEvent(type: .pee, dogID: dog?.id ?? (WalkSessionManager.shared.isRecording ? nil : target?.id), note: note) != nil else {
             return .result(dialog: "未能保存，请打开带狗去查看提示。")
         }
         if WalkSessionManager.shared.isRecording && WalkSessionManager.shared.activeSource == .watch {
@@ -154,7 +154,7 @@ struct LogPoopIntent: AppIntent {
         let target = dogs.first { $0.id == dog?.id } ?? dogs.first { $0.id == AppSettingsStore.shared.selectedDogID } ?? dogs.first
 
         let safeScore = stoolScore.flatMap { (1...7).contains($0) ? $0 : nil }
-        guard WalkSessionManager.shared.logQuickEvent(type: .poop, stoolScore: safeScore, dogID: target?.id, note: note) != nil else {
+        guard WalkSessionManager.shared.logQuickEvent(type: .poop, stoolScore: safeScore, dogID: dog?.id ?? (WalkSessionManager.shared.isRecording ? nil : target?.id), note: note) != nil else {
             return .result(dialog: "未能保存，请打开带狗去查看提示。")
         }
         if WalkSessionManager.shared.isRecording && WalkSessionManager.shared.activeSource == .watch {

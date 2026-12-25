@@ -11,6 +11,16 @@ struct PlaceSocialRecapTests {
                      lastVisited: .now, totalActiveSeconds: 360, totalDistanceMeters: 300)
     }
 
+    @Test func filterDogBeforeLimit() {
+        let a = UUID(), b = UUID()
+        let events = (0...3).map { i in
+            WalkEventDTO(walkID: walkID, type: .social, timestamp: Date(timeIntervalSince1970: Double(i)),
+                         latitude: 30, longitude: 120, dogID: i == 0 ? a : b)
+        }
+        #expect(PlaceClusterEngine.recentSocialEvents(for: place, events: events, dogID: a).map(\.id) == [events[0].id])
+        #expect(PlaceClusterEngine.recentSocialEvents(for: place, events: events).allSatisfy { $0.dogID == b })
+    }
+
     @Test("同一地点取最近三次打点，并保留待确认和修改后的反应")
     func recentMatches() {
         var events = (0..<4).map { offset in

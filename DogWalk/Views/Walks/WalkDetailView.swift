@@ -83,6 +83,19 @@ struct WalkDetailView: View {
     @State private var cachedRouteCoords: [CLLocationCoordinate2D] = []
     @State private var ownerSegments: [[CLLocationCoordinate2D]] = []
     @State private var dogSegments: [[CLLocationCoordinate2D]] = []
+    @AppStorage("collar.leashMeters") private var legacyLeash = 0.0
+    @State private var leashAdjustments = 0
+    @State private var timeline: CollarTimeline?
+    @State private var cursor = 0
+    @State private var dogLastFix: CLLocationCoordinate2D?
+    @State private var ownerTailSeconds = 0
+    @State private var ownerPointCount = 0
+    @State private var collarTailNotice: String?
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var pulseStatus = ""
+    @State private var healthResult: HealthKitManager.LocalReadout?
+    @State private var checkingHealth = false
+    @State private var replayActivity: DogCollarActivityMetrics?
     @State private var cachedDogRouteCoords: [CLLocationCoordinate2D] = []
     @State private var trackDisplayMode: TrackDisplayMode = .both
     @State private var showEditSheet = false
@@ -119,6 +132,7 @@ struct WalkDetailView: View {
             VStack(alignment: .leading, spacing: 16) {
                 mapCard
                 metricsGrid
+                if walk.source == .phone || walk.source == .watch { recordingEvidence }
                 if hasCollarStats {
                     dogCollarActivityCard
                 }
@@ -130,7 +144,7 @@ struct WalkDetailView: View {
             .padding(16)
         }
         .dogWalkCanvas(palette)
-        .navigationTitle(walk.placeName ?? "遛狗详情")
+        .navigationTitle(walk.displayTitle)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -143,10 +157,44 @@ struct WalkDetailView: View {
                 Button("编辑") { showEditSheet = true }
             }
         }
-        .task(id: walk.updatedAt) {
-            ownerSegments = FootprintMap.segments(walk.routePoints, speedLimit: 5).map { $0.map(\.mapDisplayCoordinate) }
+        .task(id: scenePhase) {
+            if scenePhase == .active { await refreshHealth() }
+        }
+        .task(id: "\(walk.updatedAt.timeIntervalSince1970)-\(legacyLeash)") {
+            let ownerPoints = walk.routePoints
+            ownerPointCount = ownerPoints.count
+            let parts = FootprintMap.segments(ownerPoints, speedLimit: 5)
+            ownerSegments = parts.map { $0.map(\.mapDisplayCoordinate) }
+            let end = walk.endDate.timeIntervalSince(walk.startDate)
+            ownerTailSeconds = parts.last?.last.map { max(0, Int((end - $0.timestampOffsetSeconds).rounded())) } ?? 0
             let ownerCoords = ownerSegments.flatMap { $0 }
-            dogSegments = FootprintMap.segments(walk.dogRoutePoints, speedLimit: 18).map { $0.map(\.mapDisplayCoordinate) }
+            let route = walk.dogMapRoute(legacyLeash: legacyLeash)
+            let replay = walk.collarReplay()
+            replayActivity = replay?.toActivityMetrics(collarDeviceName: walk.dogActivity?.collarDeviceName)
+            replayActivity?.collarOffsetSeconds = replay?.startDate.timeIntervalSince(walk.startDate)
+            let playback = CollarTimeline(metrics: replayActivity ?? walk.dogActivity,
+                                          dog: route.points, owner: walk.routePoints)
+            timeline = playback
+            dogLastFix = playback?.frames.last(where: { $0.position != nil })?.position?.mapDisplayCoordinate
+            collarTailNotice = nil
+            if let playback {
+                let gap = playback.secondsWithoutFinalPosition
+                let offset = (replayActivity ?? walk.dogActivity)?.collarOffsetSeconds ?? 0
+                let early = walk.endDate.timeIntervalSince(walk.startDate) - offset - Double(playback.frames.count)
+                var details = [String]()
+                if offset >= 5 { details.append("项圈晚开录 " + ChineseFormat.duration(offset)) }
+                if gap > 0 {
+                    details.append(gap == playback.frames.count ? "全程无可靠定位" : "末段 \(gap) 秒无可靠定位")
+                }
+                if early >= 5 { details.append("项圈提前 " + ChineseFormat.duration(early) + " 停录") }
+                if !details.isEmpty {
+                    collarTailNotice = details.joined(separator: "，") + "。项圈记录时长 " +
+                        ChineseFormat.clockTimer(Double(playback.frames.count)) + "。"
+                }
+            }
+            cursor = playback?.runs.max(by: { $0.count < $1.count })?.lowerBound ?? 0
+            leashAdjustments = route.adjusted
+            dogSegments = FootprintMap.segments(route.points, speedLimit: 18, gapSeconds: 6).map { $0.map(\.mapDisplayCoordinate) }
             let dogCoords = dogSegments.flatMap { $0 }
             cachedRouteCoords = ownerCoords
             cachedDogRouteCoords = dogCoords
@@ -309,7 +357,16 @@ struct WalkDetailView: View {
         session.afterDataChanged(context: context)
     }
 
+    // Only highlight consecutive measured seconds in the current burst.
+    private var runningSegments: [[CLLocationCoordinate2D]] {
+        guard let timeline, let run = timeline.runs.first(where: { $0.contains(cursor) }) else { return [] }
+        let window = run.clamped(to: max(0, cursor - 60)..<(cursor + 61))
+        let fixes = timeline.frames[window].compactMap(\.position)
+        return FootprintMap.segments(fixes, speedLimit: 18, gapSeconds: 1.5).map { $0.map(\.mapDisplayCoordinate) }
+    }
+
     private var mapCard: some View {
+        let highlight = runningSegments
         let showOwner = !cachedRouteCoords.isEmpty && (trackDisplayMode == .both || trackDisplayMode == .ownerOnly || !hasDualTrackData)
         let showDog = !cachedDogRouteCoords.isEmpty && (trackDisplayMode == .both || trackDisplayMode == .dogOnly)
 
@@ -330,12 +387,8 @@ struct WalkDetailView: View {
                             }
                         }
                         if let last = cachedRouteCoords.last {
-                            Annotation("主人终点", coordinate: last) {
-                                Image(systemName: "figure.walk")
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(palette.onAccent)
-                                    .padding(5)
-                                    .background(palette.accent, in: Circle())
+                            Annotation(ownerTailSeconds > 10 ? "最后可靠定位" : "主人终点", coordinate: last) {
+                                WalkMapBadge(symbol: "figure.walk", tint: palette.accent, foreground: palette.onAccent)
                             }
                         }
                     }
@@ -353,26 +406,33 @@ struct WalkDetailView: View {
                                     .overlay(Circle().fill(Color.orange).frame(width: 8, height: 8))
                             }
                         }
-                        if let lastDog = cachedDogRouteCoords.last {
-                            Annotation("狗狗终点", coordinate: lastDog) {
-                                Image(systemName: "pawprint.fill")
-                                    .font(.caption2)
-                                    .foregroundStyle(.white)
-                                    .padding(5)
-                                    .background(Color.orange, in: Circle())
-                                    .overlay(Circle().stroke(.white, lineWidth: 1.5))
+                        if let lastDog = dogLastFix ?? cachedDogRouteCoords.last {
+                            Annotation("狗狗最后定位", coordinate: lastDog, anchor: .bottom) {
+                                WalkMapBadge(symbol: "pawprint.fill", tint: .orange)
+                                    .padding(.bottom, showOwner ? 6 : 0)
                             }
                         }
                     }
 
+                    if showDog {
+                        ForEach(highlight.indices, id: \.self) { index in
+                            MapPolyline(coordinates: highlight[index])
+                                .stroke(.white, style: StrokeStyle(lineWidth: 8, lineCap: .round, lineJoin: .round))
+                            MapPolyline(coordinates: highlight[index])
+                                .stroke(Color.orange, style: StrokeStyle(lineWidth: 5, lineCap: .round, lineJoin: .round))
+                        }
+                    }
+                    if showDog, let timeline, timeline.frames.indices.contains(cursor),
+                       let point = timeline.frames[cursor].position {
+                        let state = timeline.frames[cursor].state
+                        Annotation(state?.displayName ?? "缺采", coordinate: point.mapDisplayCoordinate) {
+                            WalkMapBadge(symbol: "pawprint.fill", tint: state == nil ? .gray : gaitColor(state), size: 32)
+                        }
+                    }
                     ForEach(walkEvents) { ev in
                         if let lat = ev.latitude, let lon = ev.longitude {
                             Annotation(ev.type.displayName, coordinate: GeoCoordinate(latitude: lat, longitude: lon).mapDisplayCoordinate) {
-                                Image(systemName: ev.type.systemImage)
-                                    .font(.caption2.bold())
-                                    .foregroundStyle(.white)
-                                    .padding(5)
-                                    .background(ev.type == .pee ? Color.blue : (ev.type == .poop ? Color.brown : Color.purple), in: Circle())
+                                WalkMapBadge(symbol: ev.type.systemImage, tint: ev.type.mapTint)
                             }
                         }
                     }
@@ -399,7 +459,7 @@ struct WalkDetailView: View {
                 }
 
                 if cachedRouteCoords.isEmpty && cachedDogRouteCoords.isEmpty {
-                    Text(localHealthLinks.first { $0.walkID == walk.id }?.estimatedDistance == true ? "定位点不足，已按步行数据估算距离" : "本次记录未包含 GPS 轨迹")
+                    Text(ownerPointCount > 0 ? "已保存 \(ownerPointCount) 个定位点，精度或连续性不足，无法绘线" : localHealthLinks.first { $0.walkID == walk.id }?.estimatedDistance == true ? "定位点不足，已按步行数据估算距离" : "本次记录未包含 GPS 轨迹")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 12)
@@ -411,6 +471,10 @@ struct WalkDetailView: View {
             .frame(height: 270)
             .clipShape(RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
 
+            if ownerTailSeconds > 10, trackDisplayMode != .dogOnly {
+                Label("最后可靠定位距结束还有 \(ownerTailSeconds) 秒，末段缺少连续可靠定位。", systemImage: "location.slash")
+                    .font(.caption).foregroundStyle(palette.secondaryText)
+            }
             if hasDualTrackData && !cachedRouteCoords.isEmpty {
                 Picker("轨迹显示模式", selection: $trackDisplayMode) {
                     ForEach(TrackDisplayMode.allCases) { mode in
@@ -419,11 +483,90 @@ struct WalkDetailView: View {
                 }
                 .pickerStyle(.segmented)
             }
+            if trackDisplayMode != .ownerOnly, let timeline, timeline.frames.indices.contains(cursor) {
+                if let collarTailNotice {
+                    Label(collarTailNotice, systemImage: "location.slash")
+                        .font(.caption).foregroundStyle(palette.secondaryText)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                gaitControls(timeline)
+            }
         }
     }
 
+    private func gaitColor(_ state: CollarActivityState?) -> Color {
+        switch state {
+        case .rest: .gray
+        case .sniffWalk: .teal
+        case .trot: .orange
+        case .sprint: .red
+        case .playScratch: .purple
+        case nil: .clear
+        }
+    }
+
+    private func gaitTime(_ second: Int) -> String {
+        String(format: "%02d:%02d", second / 60, second % 60)
+    }
+
+    private func gaitControls(_ timeline: CollarTimeline) -> some View {
+        let frames = timeline.frames
+        let frame = frames[cursor]
+        let last = frames.count - 1
+        let next = timeline.runs.first { $0.lowerBound > cursor } ?? timeline.runs.first
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Circle().fill(gaitColor(frame.state)).frame(width: 9, height: 9)
+                Text("项圈 \(gaitTime(cursor + 1)) · \(frame.state?.displayName ?? "缺采")")
+                    .font(.subheadline.bold().monospacedDigit())
+                Spacer()
+                if let next {
+                    Button("下一段跑动") { cursor = next.lowerBound }
+                        .font(.caption.weight(.medium))
+                }
+            }
+            if last > 0 {
+                Canvas { context, size in
+                    let width = size.width / CGFloat(frames.count)
+                    var start = 0
+                    for end in 1...frames.count where end == frames.count || frames[end].state != frames[start].state {
+                        let rect = CGRect(x: CGFloat(start) * width, y: 0,
+                                          width: CGFloat(end-start)*width, height: size.height)
+                        context.fill(Path(rect), with: .color(gaitColor(frames[start].state)))
+                        start = end
+                    }
+                }
+                .frame(height: 12)
+                .clipShape(Capsule())
+                .padding(.horizontal, 14)
+                .allowsHitTesting(false)
+                Slider(value: Binding(get: { Double(cursor) }, set: { cursor = Int($0.rounded()) }),
+                           in: 0...Double(last), step: 1)
+                    .tint(gaitColor(frame.state))
+                    .accessibilityLabel("狗狗步态回放")
+                    .accessibilityValue(gaitTime(cursor + 1))
+                    .frame(height: 28)
+            }
+            if let run = timeline.runs.first(where: { $0.contains(cursor) }) {
+                Text("估计跑动 \(gaitTime(run.lowerBound))–\(gaitTime(run.upperBound)) · \(run.count) 秒")
+                    .font(.caption.monospacedDigit())
+            }
+            HStack {
+                Text(frame.position == nil ? "该秒无可靠定位" : "拖动查看狗狗位置")
+                Spacer()
+                if let speed = frame.ownerNetSpeed {
+                    Text(String(format: "主人净移速 %.1f m/s", speed))
+                }
+            }
+            .font(.caption).foregroundStyle(palette.secondaryText)
+            Text("青色为步行，橙色为跑动，灰色为静止。步态仅为估计，主人速度仅供对照。")
+                .font(.caption2).foregroundStyle(palette.secondaryText)
+        }
+        .padding(.horizontal, 4)
+    }
+
     private var dogCollarActivityCard: some View {
-        let activity = walk.dogActivity
+        let activity = replayActivity ?? walk.dogActivity
         let dogDist = activity?.fusedDistanceMeters ?? walk.dogDistanceMeters ?? GeoMath.totalDistanceMeters(points: walk.dogRoutePoints)
         let ownerDist = walk.source == .collar ? 0 : walk.distanceMeters
         let ratioText: String? = {
@@ -453,7 +596,7 @@ struct WalkDetailView: View {
             }
 
             HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text(ChineseFormat.distance(dogDist))
+                Text((activity?.includesStepDistance == true ? "约 " : "") + ChineseFormat.distance(dogDist))
                     .font(.title2.weight(.bold).monospacedDigit())
                     .foregroundStyle(.orange)
                 if let ratioText {
@@ -465,6 +608,10 @@ struct WalkDetailView: View {
             }
 
             if let activity {
+                if replayActivity != nil, let original = walk.dogDistanceMeters {
+                    Text("本机传感器回放估算 · 原记录 \(ChineseFormat.distance(original)) 已保留")
+                        .font(.caption).foregroundStyle(palette.secondaryText)
+                }
                 if let steps = activity.estimatedSteps {
                     Label("估计 \(steps) 步", systemImage: "pawprint.fill")
                         .font(.subheadline.weight(.medium).monospacedDigit())
@@ -477,8 +624,12 @@ struct WalkDetailView: View {
                 if let count = activity.inferredSeconds, count > 0 {
                     Text("含 \(count) 秒短时推算轨迹").font(.caption)
                 }
-                if let count = activity.leashCorrections, count > 0 {
-                    Text("已按牵绳长度修正 \(count) 个定位点").font(.caption)
+                if leashAdjustments > 0 {
+                    if activity.leashMeters == nil, (1...15).contains(legacyLeash) {
+                        Text("旧记录按当前 \(Int(legacyLeash)) 米绳长预览 · 修正 \(leashAdjustments) 个点").font(.caption)
+                    } else {
+                        Text("已按牵绳长度修正 \(leashAdjustments) 个定位点").font(.caption)
+                    }
                 }
                 if activity.includesStepDistance == true {
                     Text("狗狗里程含按步估算")
@@ -492,7 +643,7 @@ struct WalkDetailView: View {
                 HStack(spacing: 10) {
                     collarMiniMetric(title: "冲刺爆发", value: "\(activity.sprintCount) 次", icon: "flame.fill", tint: .red)
                     collarMiniMetric(
-                        title: "最高时速",
+                        title: "定位峰值",
                         value: String(format: "%.1f km/h", locale: ChineseFormat.posixLocale, activity.maxSpeedKmh),
                         icon: "gauge.with.needle.fill",
                         tint: .orange
@@ -531,14 +682,14 @@ struct WalkDetailView: View {
         let total = Double(max(1, activity.totalActivitySeconds))
         var segments: [(label: String, seconds: Int, color: Color)] = [
             ("静止", max(0, activity.restSeconds), Color.gray.opacity(0.45)),
-            ("嗅闻慢走", max(0, activity.walkSeconds), Color.teal),
-            ("小跑", max(0, activity.trotSeconds), Color.orange),
+            ("步行", max(0, activity.walkSeconds), Color.teal),
+            ("跑动", max(0, activity.trotSeconds), Color.orange),
             ("冲刺", max(0, activity.sprintSeconds), Color.red)
         ]
         if let seconds = activity.shakeSeconds, seconds > 0 { segments.append(("剧烈晃动", seconds, .purple)) }
 
         return VStack(alignment: .leading, spacing: 8) {
-            Text("活动强度分布")
+            Text("活动分布（估计）")
                 .font(.caption.weight(.medium))
                 .foregroundStyle(palette.secondaryText)
 
@@ -578,16 +729,102 @@ struct WalkDetailView: View {
         }
     }
 
+    private func refreshHealth(authorize: Bool = false) async {
+        guard (walk.source == .phone || walk.source == .watch), settings.hkWriteMode != .localOnly, !checkingHealth,
+              !DogWalkModelContainer.isStoreDemoMode,
+              let link = LocalHealthBoundary.link(for: walk.id, in: context),
+              link.allowsTimeLookup || link.hkWorkoutID != nil else { return }
+        checkingHealth = true
+        defer { checkingHealth = false }
+        let health = HealthKitManager.shared
+        if authorize {
+            guard await health.requestAuthorization() else {
+                pulseStatus = health.lastError ?? "未完成授权"
+                return
+            }
+        }
+        let result = await health.recoverWatchPulse(for: walk, in: context)
+        guard !Task.isCancelled else { return }
+        healthResult = result
+        switch result.status {
+        case "empty": pulseStatus = "暂未读到心率。手表同步后可再查，或检查健康的心率读取权限。"
+        case "pauses": pulseStatus = "缺少暂停时段，无法准确匹配。"
+        case "recovered", "existing": pulseStatus = ""
+        default: pulseStatus = "暂时无法补查，请检查授权或稍后重试。"
+        }
+    }
+
+    private var recordingEvidence: some View {
+        let link = localHealthLinks.first { $0.walkID == walk.id }
+        let helper = walk.source == .watch ? "iPhone" : "Apple Watch"
+        return VStack(alignment: .leading, spacing: 10) {
+            Label(walk.source.displayName + " 发起", systemImage: walk.source == .phone ? "iphone" : "applewatch")
+                .font(.subheadline.weight(.semibold))
+            if let fixes = link?.helperFixes, let used = link?.fusedFixes, fixes > 0 || link?.helperAttempted == true {
+                Text(fixes == 0 ? "没有收到\(helper)辅助定位" : "\(helper) 辅助定位 \(fixes) 点 · 融合 \(used) 点")
+
+            }
+            if link?.pulseFromWorkout == true {
+                Label("Apple 健康 · 本次训练平均心率", systemImage: "heart.fill")
+            } else if let count = link?.healthSampleCount {
+                Label("Apple 健康 · 同期 Apple Watch 心率 \(count) 个样本", systemImage: "heart.fill")
+            } else if let count = link?.watchPulseCount {
+                Label("Apple Watch · 实时回传 \(count) 个心率样本", systemImage: "heart.fill")
+            }
+            if settings.hkWriteMode != .localOnly, let link,
+               walk.source == .watch || session.isWatchPaired || link.helperAttempted == true || link.averageHeartRate != nil || healthResult?.kilocalories != nil,
+               link.allowsTimeLookup || link.hkWorkoutID != nil {
+                if let meters = healthResult?.watchDistance {
+                    Label("Apple Watch 同期步行与跑步距离 " + ChineseFormat.distance(meters) + " · 仅供对照",
+                          systemImage: "applewatch")
+                }
+                if let result = healthResult, result.kilocalories != nil && !result.workoutEnergy {
+                    Text("动态能量为同期 Apple Watch 样本之和，可能仅覆盖部分时段。原训练未改动。")
+                }
+                if link.energyIncomplete == true, healthResult?.workoutEnergy == true {
+                    Text("训练中只关联了部分时段的动态能量。")
+                }
+                if !pulseStatus.isEmpty { Text(pulseStatus) }
+                if link.averageHeartRate == nil || healthResult?.kilocalories == nil || HealthKitManager.shared.needsEnergyAuthorization {
+                    Button(checkingHealth ? "正在查询…" : "授权并补查心率与动态能量") {
+                        Task { await refreshHealth(authorize: true) }
+                    }.disabled(checkingHealth)
+                    if !checkingHealth, healthResult?.kilocalories == nil {
+                        Text("暂未读到本次动态能量。若已授权，手表同步后可再查。")
+                    }
+                    if HealthKitManager.shared.needsEnergyAuthorization {
+                        Text("如需在新训练中保存千卡，请允许带狗去读写动态能量。")
+                    }
+                }
+            }
+            if walk.dogActivity != nil {
+                Label("项圈已同步 · 狗狗单独计距", systemImage: "pawprint.fill")
+            } else if walk.dogDistanceMeters != nil {
+                Text("目前仅有项圈实时数据，尚未收到完整记录。")
+            }
+        }
+        .font(.caption).foregroundStyle(palette.secondaryText)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .warmCard(palette, padding: 14)
+    }
+
     private var metricsGrid: some View {
         let localHR = localHealthLinks.first { $0.walkID == walk.id }?.averageHeartRate ?? walk.averageHeartRate
         return LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 10) {
-            metricTile("遛狗时长", ChineseFormat.duration(TimeInterval(walk.activeSeconds)), icon: "clock")
+            metricTile("遛狗时长", ChineseFormat.clockTimer(TimeInterval(walk.activeSeconds)), icon: "clock")
+            if walk.source != .collar {
             metricTile(localHealthLinks.first { $0.walkID == walk.id }?.estimatedDistance == true ? "距离 · 含计步估算" : "步行距离", ChineseFormat.distance(walk.distanceMeters), icon: "figure.walk")
             metricTile("平均配速", ChineseFormat.pace(distanceMeters: walk.distanceMeters, durationSeconds: TimeInterval(walk.activeSeconds)), icon: "speedometer")
             if let steps = localHealthLinks.first(where: { $0.walkID == walk.id })?.stepCount {
                 metricTile("我的步数", "\(steps) 步", icon: "shoeprints.fill")
             }
-            metricTile("人端平均心率", localHR.map(ChineseFormat.heartRate) ?? "—", icon: "heart")
+            if let localHR { metricTile("人端平均心率", ChineseFormat.heartRate(localHR), icon: "heart") }
+            if settings.hkWriteMode != .localOnly, let result = healthResult, result.kilocalories != nil {
+                metricTile(result.workoutEnergy ? "训练动态能量" : "同期动态能量",
+                           result.kilocalories.map { $0 < 0.5 ? "不足 1 千卡" : "\(Int($0.rounded())) 千卡" } ?? "暂无样本",
+                           icon: "flame")
+            }
+            }
         }
     }
 
@@ -854,7 +1091,11 @@ struct WalkEditSheet: View {
         NavigationStack {
             DogWalkForm {
                 Section("地点") {
-                    TextField("地点名称", text: $placeName)
+                    TextField("散步名称或地点", text: $placeName)
+                    if walk.displayPlace == nil, let old = walk.placeName, !old.isEmpty {
+                        Text("原地点可能是附近道路，已隐藏。").font(.caption).foregroundStyle(.secondary)
+                        Button("使用原名「\(old)」") { placeName = old }
+                    }
                     TextField("城市", text: $cityName)
                 }
                 Section("遛狗人") {
@@ -905,7 +1146,7 @@ struct WalkEditSheet: View {
             .navigationTitle("编辑记录")
             .navigationBarTitleDisplayMode(.inline)
             .onAppear {
-                placeName = walk.placeName ?? ""
+                placeName = walk.displayPlace ?? ""
                 cityName = walk.cityName ?? ""
                 note = walk.note ?? ""
                 selectedDogIDs = Set(walk.dogIDs)
@@ -919,12 +1160,20 @@ struct WalkEditSheet: View {
                         let trimmedPlace = placeName.trimmingCharacters(in: .whitespacesAndNewlines)
                         let trimmedCity = cityName.trimmingCharacters(in: .whitespacesAndNewlines)
                         let trimmedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
-                        walk.placeName = trimmedPlace.isEmpty ? nil : trimmedPlace
+                        if trimmedPlace != (walk.displayPlace ?? "") {
+                            walk.placeEdited = true
+                            walk.placeName = trimmedPlace.isEmpty ? nil : trimmedPlace
+                        }
                         walk.cityName = trimmedCity.isEmpty ? nil : trimmedCity
                         walk.note = trimmedNote.isEmpty ? nil : trimmedNote
                         let orderedLiving = dogs.map(\.id).filter { selectedDogIDs.contains($0) }
                         let preservedArchived = walk.dogIDs.filter { selectedDogIDs.contains($0) && !orderedLiving.contains($0) }
-                        walk.dogIDs = orderedLiving + preservedArchived
+                        if walk.source == .watch, walk.dogIDs.isEmpty, let dog = dogs.first(where: { selectedDogIDs.contains($0.id) }) {
+                            do { try WatchAssignment.assign(walk, to: dog, in: context) }
+                            catch { session.statusBanner = "保存失败，请重试。"; return }
+                        } else {
+                            walk.dogIDs = orderedLiving + preservedArchived
+                        }
                         if let w = walkers.first(where: { $0.id == selectedWalkerID }) {
                             walk.walkerID = w.id
                             walk.walkerName = w.name
@@ -946,6 +1195,7 @@ struct WalkEditSheet: View {
                         dismiss()
                     }
                     .fontWeight(.semibold)
+                    .disabled(walk.source == .watch && walk.dogIDs.isEmpty && selectedDogIDs.count > 1)
                 }
             }
         }

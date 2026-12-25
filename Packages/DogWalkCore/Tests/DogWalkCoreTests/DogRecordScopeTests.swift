@@ -66,3 +66,33 @@ struct DogRecordScopeTests {
         #expect(transfer.eventOwner(WalkEventDTO(type: .poop, dogID: a), in: walk([b]), overrideDogIDs: [b]) == a)
     }
 }
+
+extension DogRecordScopeTests {
+    @Test func collarTotalsDoNotMixOwnerOrOtherDogs() {
+        var metrics = DogCollarActivityMetrics(fusedDistanceMeters: 70, restSeconds: 15,
+            walkSeconds: 30, trotSeconds: 10, sprintSeconds: 3, sprintCount: 1, maxSpeedMPS: 5)
+        metrics.shakeSeconds = 2
+        var solo = walk([a], source: .collar)
+        solo.dogActivity = metrics
+        var shared = walk([a,b])
+        shared.dogActivity = metrics
+        var known = walk([a,b], source: .watch)
+        metrics.estimatedSteps = 100
+        metrics.wearerID = b
+        known.dogActivity = metrics
+        var partial = walk([a])
+        partial.dogDistanceMeters = 21
+        func report(_ id: UUID?) -> WalkAnalyticsReport {
+            WalkAnalyticsEngine.buildReport(walks: [solo, shared, known, partial], events: [],
+                                            dogID: id, period: .week, referenceDate: now)
+        }
+        #expect(report(a).collar.meters == 70)
+        #expect(report(a).collar.measuredSteps == 0)
+        #expect(report(a).collar.partial == 1)
+        #expect(report(b).collar.steps == 100)
+        #expect(report(nil).collar.sessions == 3)
+        #expect(report(nil).collar.recorded == 180)
+        #expect(report(nil).totalDistanceMeters == 120)
+        #expect(report(nil).dailyBuckets.last?.distanceMeters == 120)
+    }
+}

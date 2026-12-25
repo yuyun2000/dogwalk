@@ -32,6 +32,13 @@ final class CollarRadio extends BluetoothGattServerCallback {
         PROPERTY_READ | PROPERTY_WRITE, PERMISSION_READ_ENCRYPTED | PERMISSION_WRITE_ENCRYPTED);
     private final BluetoothGattCharacteristic gait = new BluetoothGattCharacteristic(uuid(9),
         PROPERTY_READ, PERMISSION_READ_ENCRYPTED);
+    private final BluetoothGattCharacteristic finder = new BluetoothGattCharacteristic(
+        UUID.fromString("d06a000a-4b7a-4d57-9c31-7a6f5e8b0001"),
+        PROPERTY_READ | PROPERTY_WRITE, PERMISSION_READ_ENCRYPTED | PERMISSION_WRITE_ENCRYPTED);
+    private boolean isOwner(BluetoothDevice d) {
+        return d.equals(peer) && syncedClock && d.getBondState() == BluetoothDevice.BOND_BONDED &&
+            d.getAddress().equals(pairing.getString("owner", ""));
+    }
     private final Map<BluetoothDevice, byte[]> challenges = new HashMap<>();
     private BluetoothGattServer server;
     private BluetoothLeAdvertiser advertiser;
@@ -78,6 +85,7 @@ final class CollarRadio extends BluetoothGattServerCallback {
         service.addCharacteristic(grant);
         service.addCharacteristic(remote);
         service.addCharacteristic(gait);
+        service.addCharacteristic(finder);
         if (server == null || !server.addService(service)) host.radioFailed();
     }
     void close() {
@@ -162,11 +170,18 @@ final class CollarRadio extends BluetoothGattServerCallback {
         byte[] key = new byte[32];
         new java.security.SecureRandom().nextBytes(key);
         challenges.clear();
-        pairing.edit().putString("owner", d.getAddress())
+        SharedPreferences.Editor prefs = pairing.edit();
+        if (!d.getAddress().equals(pairing.getString("owner", ""))) prefs.remove("finder");
+        prefs.putString("owner", d.getAddress())
             .putString("watchKey", Base64.getEncoder().encodeToString(key)).commit();
     }
     @Override public void onCharacteristicReadRequest(BluetoothDevice d, int id, int offset, BluetoothGattCharacteristic c) {
         post(() -> {
+            if (c.getUuid().equals(finder.getUuid())) {
+                if (isOwner(d)) read(d, id, offset, new byte[]{(byte)(pairing.contains("finder") ? 1 : 0)});
+                else server.sendResponse(d, id, BluetoothGatt.GATT_FAILURE, offset, null);
+                return;
+            }
             if (c.getUuid().equals(remote.getUuid())) {
                 byte[] key = watchKey();
                 if (key == null || offset != 0) {
@@ -207,6 +222,13 @@ final class CollarRadio extends BluetoothGattServerCallback {
     @Override public void onCharacteristicWriteRequest(BluetoothDevice d, int id, BluetoothGattCharacteristic c,
             boolean prepared, boolean response, int offset, byte[] bytes) {
         post(() -> {
+            if (c.getUuid().equals(finder.getUuid())) {
+                String number = response && !prepared && offset == 0 && isOwner(d) ? Wire.finderNumber(bytes) : null;
+                boolean saved = number != null && (number.isEmpty() ? pairing.edit().remove("finder")
+                    : pairing.edit().putString("finder", number)).commit();
+                if (response) server.sendResponse(d, id, saved ? 0 : BluetoothGatt.GATT_FAILURE, offset, null);
+                return;
+            }
             if (c.getUuid().equals(remote.getUuid())) {
                 byte[] challenge = challenges.remove(d);
                 boolean valid = response && !prepared && offset == 0 && Wire.authorized(watchKey(), challenge, bytes);

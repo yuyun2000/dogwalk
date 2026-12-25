@@ -442,15 +442,15 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DogWalk.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JQ43QY72M8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/DogWalk-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "带狗去";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "读取 Apple 健康（HealthKit）中的步行与本应用记录的体能训练、GPS 路线与心率数据，用于在本地整理遛狗历史。";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "按你的设置将遛狗训练、步行距离与路线保存到 Apple 健康，方便回看运动记录。";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "读取 Apple 健康（HealthKit）中的步行与本应用记录的体能训练、GPS 路线、心率与动态能量，用于在本地整理遛狗历史。";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "按你的设置将遛狗训练、动态能量、步行距离与路线保存到 Apple 健康，方便回看运动记录。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "在锁屏或切换其他应用时持续记录遛狗 GPS 轨迹，避免路线中断。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "记录你带狗狗散步的 GPS 路线、常去地点、旅行足迹与出行天气参考。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "选取狗狗头像、遛狗或旅行照片。照片会在本机压缩，启用 iCloud 同步后会同步到你的 iCloud 私有空间。";
@@ -464,7 +464,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yunxuanwu.dogwalk;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -483,15 +483,15 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_ENTITLEMENTS = DogWalk.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JQ43QY72M8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Config/DogWalk-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "带狗去";
 				INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace = NO;
-				INFOPLIST_KEY_NSHealthShareUsageDescription = "读取 Apple 健康（HealthKit）中的步行与本应用记录的体能训练、GPS 路线与心率数据，用于在本地整理遛狗历史。";
-				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "按你的设置将遛狗训练、步行距离与路线保存到 Apple 健康，方便回看运动记录。";
+				INFOPLIST_KEY_NSHealthShareUsageDescription = "读取 Apple 健康（HealthKit）中的步行与本应用记录的体能训练、GPS 路线、心率与动态能量，用于在本地整理遛狗历史。";
+				INFOPLIST_KEY_NSHealthUpdateUsageDescription = "按你的设置将遛狗训练、动态能量、步行距离与路线保存到 Apple 健康，方便回看运动记录。";
 				INFOPLIST_KEY_NSLocationAlwaysAndWhenInUseUsageDescription = "在锁屏或切换其他应用时持续记录遛狗 GPS 轨迹，避免路线中断。";
 				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "记录你带狗狗散步的 GPS 路线、常去地点、旅行足迹与出行天气参考。";
 				INFOPLIST_KEY_NSPhotoLibraryUsageDescription = "选取狗狗头像、遛狗或旅行照片。照片会在本机压缩，启用 iCloud 同步后会同步到你的 iCloud 私有空间。";
@@ -505,7 +505,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yunxuanwu.dogwalk;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
@@ -523,7 +523,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/DogWalkWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JQ43QY72M8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -532,7 +532,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yunxuanwu.dogwalk.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
@@ -552,7 +552,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = Config/DogWalkWatch.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JQ43QY72M8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -561,7 +561,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yunxuanwu.dogwalk.watchkitapp;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
@@ -580,7 +580,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Config/DogWalkWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JQ43QY72M8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -591,7 +591,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yunxuanwu.dogwalk.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -608,7 +608,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Config/DogWalkWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JQ43QY72M8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -619,7 +619,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yunxuanwu.dogwalk.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -636,7 +636,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Config/DogWalkWatchWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JQ43QY72M8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -646,7 +646,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yunxuanwu.dogwalk.watchkitapp.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;
@@ -665,7 +665,7 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = Config/DogWalkWatchWidgets.entitlements;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 1;
 				DEVELOPMENT_TEAM = JQ43QY72M8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -675,7 +675,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.0;
+				MARKETING_VERSION = 1.1;
 				PRODUCT_BUNDLE_IDENTIFIER = com.yunxuanwu.dogwalk.watchkitapp.widgets;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SDKROOT = watchos;

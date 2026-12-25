@@ -7,30 +7,8 @@ struct HomeMapPinView: View {
     var compact: Bool = false
 
     var body: some View {
-        VStack(spacing: 2) {
-            ZStack {
-                Circle()
-                    .fill(Color.orange)
-                    .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
-                    .shadow(color: .orange.opacity(0.35), radius: 5, y: 2)
-                Circle()
-                    .stroke(.white, lineWidth: 2.2)
-                    .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
-                Image(systemName: "house.fill")
-                    .font(.system(size: compact ? 12 : 14, weight: .bold))
-                    .foregroundStyle(.white)
-            }
-            if !compact {
-                Text("家")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 1.5)
-                    .background(Color.orange, in: Capsule())
-                    .overlay(Capsule().stroke(.white, lineWidth: 1))
-            }
-        }
-        .accessibilityLabel("家的位置")
+        WalkMapBadge(symbol: "house.fill", tint: .teal, size: compact ? 27 : 32)
+            .accessibilityLabel("家的位置")
     }
 }
 
@@ -73,19 +51,12 @@ struct HomeLocationPickerSheet: View {
                         scheduleReverseGeocode(for: wgs84)
                     }
 
-                    // 屏幕中心固定选点大头针
-                    VStack(spacing: 0) {
-                        HomeMapPinView()
-                            .offset(y: -14)
-                        Circle()
-                            .fill(Color.orange.opacity(0.3))
-                            .frame(width: 8, height: 8)
-                    }
-                    .allowsHitTesting(false)
+                    HomeMapPinView()
+                        .allowsHitTesting(false)
 
                     // 顶部轻提示
                     VStack {
-                        Text("拖动或缩放地图，把橙色「家」图标对准常住地位置")
+                        Text("拖动或缩放地图，把「家」图标中心对准常住地")
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 12)
                             .padding(.vertical, 7)

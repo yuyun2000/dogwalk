@@ -77,4 +77,57 @@ struct WalkingMeterTests {
         #expect(decoded.stepCount == 82 && decoded.estimatedDistance == true && decoded.points.isEmpty)
         #expect(PrivacyRedactor.redact(walk: decoded, settings: .init()).stepCount == nil)
     }
+
+    @Test func gpsWithMissingStepsAndBacktrackingJitter() {
+        for dt in [5, 30] {
+            var track = WalkingInterval(start: t)
+            var jitter = WalkingInterval(start: t)
+            for seconds in stride(from: 0, through: 120, by: dt) {
+                let date = t + Double(seconds)
+                let meters = seconds == 0 ? 0 : Double(dt)
+                track.fix(at: date, meters: meters, accuracy: 5,
+                          coordinate: .init(latitude: Double(seconds) / 111200, longitude: 0))
+                jitter.fix(at: date, meters: seconds == 0 ? 0 : 5, accuracy: 5,
+                           coordinate: .init(latitude: seconds.isMultiple(of: 10) ? 0 : 0.000045, longitude: 0))
+            }
+            #expect(track.reading(at: t+120).distance == 120)
+            for steps in [0, 10, 170] {
+                track.update(through: t+120, steps: steps, meters: nil)
+                #expect(track.reading(at: t+120).distance == 120)
+            }
+            jitter.update(through: t+120, steps: 0, meters: nil)
+            #expect(jitter.reading(at: t+120).distance == 0)
+        }
+    }
+
+    @Test func normalSecondWalk() {
+        let id = UUID()
+        var end = SportLease(id: id, start: t, issued: t+60, running: false)
+        end.phoneState = MirrorWalkLivePayload(kind: .watchState, walkID: id, state: "ended")
+        var next = SportLease(id: UUID(), start: t+120, issued: t+120, running: false)
+        next.phoneState = MirrorWalkLivePayload(kind: .watchState, walkID: next.id, state: "recording")
+        #expect(next.supersedes(end, now: t+120))
+        #expect(!end.supersedes(next, now: t+120))
+        next.phoneState?.walkID = id
+        #expect(!next.supersedes(end, now: t+120))
+    }
+
+    @Test func energyDoesNotDoubleCountOrProrate() {
+        var lease = SportLease(id: UUID(), start: t, issued: t, running: true)
+        lease.heartMode = .otherProtectVO2
+        var batch = SportFixBatch(id: lease.id, family: .s10, points: [])
+        var live = WalkEnergy()
+        for minute in 1...30 {
+            let through = t + Double(minute * 60)
+            batch.energy = .init(start: t, through: through, kilocalories: Double(minute * 3))
+            live.ingest(batch, lease: lease, now: through)
+        }
+        let window = WalkHealthWindow(start: t, end: t+1800, pauses: [])
+        let sample = DateInterval(start: t+60, duration: 60)
+        let result = WalkEnergy.uncovered(live.increments, existing: [sample], window: window)
+        #expect(result.additions.reduce(0) { $0 + $1.kilocalories } == 87)
+        #expect(!result.partial)
+        let ambiguous = WalkEnergy.uncovered(live.segments, existing: [sample], window: window)
+        #expect(ambiguous.partial && ambiguous.additions.isEmpty)
+    }
 }

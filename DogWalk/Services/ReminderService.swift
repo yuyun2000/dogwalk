@@ -33,6 +33,7 @@ final class ReminderService: NSObject {
         lastPoopDate: Date?
     ) async {
         let center = UNUserNotificationCenter.current()
+        guard !DogWalkModelContainer.isStoreDemoMode else { return }
         var staleIDs = (0..<14).map { "\(Identifier.dailyUnwalkedPrefix)\($0)" }
         staleIDs.append(Identifier.poopOverdue)
         staleIDs.append("com.yunxuanwu.dogwalk.reminder.unwalked") // 清理旧版单日 ID

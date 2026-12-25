@@ -161,3 +161,113 @@ extension SportRouteTests {
         #expect(buffer == Array(points[6...]))
     }
 }
+
+extension SportRouteTests {
+    @Test func pulseIsLocalToActiveSegmentAndDeduplicated() throws {
+        let now = Date(timeIntervalSince1970: 1800000000)
+        let id = UUID(), start = now.addingTimeInterval(-40)
+        var lease = SportLease(id: id, start: start, issued: now.addingTimeInterval(-10), running: true)
+        var data = SportFixBatch(id: id, family: .unknown, points: [])
+        let old = try JSONDecoder().decode(SportFixBatch.self, from: JSONEncoder().encode(data))
+        #expect(old.pulse == nil)
+        var avg = WalkPulseAverage()
+        data.pulse = WatchPulse(time: now.addingTimeInterval(-4), bpm: 100)
+        avg.ingest(data, lease: lease, now: now)
+        lease.heartMode = .localOnly
+        avg.ingest(data, lease: lease, now: now)
+        #expect(avg.mean == nil)
+        lease.heartMode = .outdoorWalking
+        var wrong = SportFixBatch(id: UUID(), family: .s9, points: [])
+        wrong.pulse = WatchPulse(time: now, bpm: 150)
+        avg.ingest(wrong, lease: lease, now: now)
+        for (offset, value) in [(-12, 77), (-4, 100), (-4, 110), (-3, 0), (-9, 125), (0, 140), (10, 145)] {
+            data.pulse = WatchPulse(time: now.addingTimeInterval(Double(offset)), bpm: Double(value))
+            avg.ingest(data, lease: lease, now: now)
+        }
+        #expect(avg.count == 2)
+        #expect(avg.mean == 120)
+    }
+
+    @Test func countOnlyActualRouteContributions() {
+        let full = (0...15).map { fix($0,Double($0)) }
+        let gap = [full[0], full[15]]
+        #expect(SportRoute.fusion(watch: gap, phone: full, breaks: []).used == 14)
+        #expect(SportRoute.fusion(watch: full, phone: gap, breaks: [], watchOwnsWalk: false).used == 14)
+        #expect(SportRoute.fusion(watch: gap, phone: full, breaks: [5]).used == 0)
+        #expect(SportRoute.fusion(watch: full, phone: [], breaks: []).used == 0)
+        let far = (0...15).map { fix($0,Double($0+100)) }
+        #expect(SportRoute.fusion(watch: full, phone: far, breaks: []).used == 0)
+    }
+}
+
+extension SportRouteTests {
+    @Test func retryOnlyUnansweredWatchLaunches() {
+        let t = Date(timeIntervalSince1970: 1800000000)
+        var lease = SportLease(id: UUID(), start: t, issued: t, running: true)
+        var state = WatchLaunchAttempts()
+        func wake(_ reachable: Bool, _ offset: TimeInterval) -> Bool {
+            state.shouldWake(for: lease, reachable: reachable, now: t + offset)
+        }
+        lease.heartMode = .localOnly
+        #expect(!wake(false, 0))
+        lease.heartMode = .outdoorWalking
+        #expect(!wake(true, 0))
+        #expect(wake(false, 0))
+        #expect(!wake(false, 15))
+        #expect(wake(true, 20))
+        state.received(at: t+23)
+        #expect(!wake(true, 45))
+        #expect(wake(false, 55))
+        #expect(!wake(false, 120))
+    }
+
+    @Test func cumulativeEnergyHandlesDuplicatesRestartsAndPauses() throws {
+        let t = Date(timeIntervalSince1970: 1800000000)
+        var lease = SportLease(id: UUID(), start: t, issued: t, running: true)
+        var batch = SportFixBatch(id: lease.id, family: .s10, points: [])
+        var totals = WalkEnergy()
+        let first = WatchEnergy(start: t+1, through: t+9, kilocalories: 0.8)
+        batch.energy = first
+        let copy = try JSONDecoder().decode(SportFixBatch.self, from: JSONEncoder().encode(batch))
+        #expect(copy.energy == first)
+        lease.heartMode = .localOnly
+        totals.ingest(copy, lease: lease, now: t+10)
+        #expect(totals.segments.isEmpty)
+        lease.heartMode = .otherProtectVO2
+        totals.ingest(copy, lease: lease, now: t+10)
+        totals.ingest(copy, lease: lease, now: t+11)
+        for (start, end, kcal) in [(1.0,15.0,1.5),(1,14,2),(1,16,1),(13,20,4),(15,16,0),(17,20,0.5)] {
+            batch.energy = WatchEnergy(start: t+start, through: t+end, kilocalories: kcal)
+            totals.ingest(batch, lease: lease, now: t+21)
+        }
+        var wrong = SportFixBatch(id: UUID(), family: .s9, points: [])
+        wrong.energy = WatchEnergy(start: t+21, through: t+25, kilocalories: 10)
+        totals.ingest(wrong, lease: lease, now: t+25)
+        var resumed = SportLease(id: lease.id, start: t, issued: t+30, running: true)
+        resumed.heartMode = .otherProtectVO2
+        batch.energy = wrong.energy
+        totals.ingest(batch, lease: resumed, now: t+33)
+        batch.energy = WatchEnergy(start: t+31, through: t+33, kilocalories: 0.2)
+        totals.ingest(batch, lease: resumed, now: t+70)
+        #expect(totals.segments.map(\.kilocalories) == [1.5, 0.5])
+        totals.ingest(batch, lease: resumed, now: t+35)
+        #expect(totals.segments.map(\.kilocalories) == [1.5, 0.5, 0.2])
+    }
+
+    @Test func healthWindowRejectsManualSamplesAndPauseOverlap() {
+        let t = Date(timeIntervalSince1970: 1800000000)
+        let window = WalkHealthWindow(start: t, end: t+60, pauses: [.init(start: t+20, end: t+30)])
+        #expect(window.includes(t, t+20))
+        #expect(!window.includes(t+20, t+20))
+        #expect(!window.includes(t+18, t+31))
+        #expect(!window.includes(t+25, t+26))
+        #expect(window.includes(t+30, t+30))
+        #expect(window.includes(t+30, t+60))
+        #expect(!window.includes(t+60, t+60))
+        #expect(!window.includes(t-2, t+1))
+        #expect(!window.includes(t, t, manual: true))
+        #expect(WalkHealthWindow.isWatch(product: "Watch8,1", model: nil))
+        #expect(WalkHealthWindow.isWatch(product: nil, model: "Apple Watch"))
+        #expect(!WalkHealthWindow.isWatch(product: "iPhone19,7", model: nil))
+    }
+}

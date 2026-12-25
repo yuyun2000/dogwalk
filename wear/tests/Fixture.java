@@ -6,6 +6,15 @@ import java.util.*;
 
 public class Fixture {
     public static void main(String[] args) throws Exception {
+        assert "".equals(Wire.finderNumber(new byte[]{0}));
+        assert Wire.finderNumber(new byte[]{0,1}) == null;
+        assert Wire.finderNumber(new byte[]{1}) == null;
+        for (String candidate : new String[]{"1234567", "+123456789012345", "123", "1234567890123456", "+123456", "1234567\n", "12+45678"}) {
+            byte[] raw = ("\1" + candidate).getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            String number = Wire.finderNumber(raw);
+            if (candidate.equals("1234567") || candidate.equals("+123456789012345")) assert candidate.equals(number);
+            else assert number == null;
+        }
         File root = new File(args[0]);
         if (args.length > 1) {
             byte[] challenge = Files.readAllBytes(root.toPath().resolve("challenge"));
@@ -125,6 +134,32 @@ public class Fixture {
             }
             assert slow.steps==4 && slow.meters==2;
         }
-        System.out.println("Java OK: resume, CRC, controls, steps, GNSS rejection, raw samples, ACK, interrupted journal");
+        try (Walk harness = new Walk(root,105,1730000000)) {
+            for (int t=1;t<=20;t++) {
+                for (int j=0;j<50;j++) {
+                    long ns=((t-1)*50L+j)*20_000_000L;
+                    harness.sample(1,ns,0,0,j%13==3 ? 17:9.81f);
+                    harness.sample(4,ns,j%12<6 ? 6:-6,0,0);
+                }
+                boolean gps = t%2==0;
+                harness.tick(t,22+t*0.000008,114,gps?4:0,0.8f,0.2f);
+                if (t==1) assert harness.activity==4;
+                else assert harness.activity==1;
+            }
+            assert harness.steps==76 && harness.stride(0)<0.34 && harness.stride(1)==0.72;
+            assert harness.meters > 15 && harness.meters < 23;
+            double prior=harness.meters;
+            for (int t=21;t<=24;t++) {
+                for (int j=0;j<50;j++) {
+                    long ns=((t-1)*50L+j)*20_000_000L;
+                    harness.sample(1,ns,0,0,j%13==3 ? 17:9.81f);
+                    harness.sample(4,ns,j%12<6 ? 7:-7,0,0);
+                }
+                harness.tick(t,22.00016,114,5,0,0.1f);
+                assert harness.activity==4 && harness.meters==prior;
+            }
+        }
+        GaitSimulation.run(root);
+        System.out.println("Java OK: harness motion, stop, intermittent calibration, resume, CRC, controls, steps, GNSS rejection, raw samples, ACK, interrupted journal");
     }
 }

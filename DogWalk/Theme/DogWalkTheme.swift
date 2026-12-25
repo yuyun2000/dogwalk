@@ -405,6 +405,8 @@ extension View {
 }
 
 struct WarmRingGauge: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var appeared = false
     let progress: Double
     let primaryValue: String
     let unitLabel: String
@@ -414,11 +416,12 @@ struct WarmRingGauge: View {
     var size: CGFloat = 94
 
     var body: some View {
+        let amount = reduceMotion || appeared ? min(1, max(0, progress)) : 0
         ZStack {
             Circle()
                 .stroke(trackColor, lineWidth: 10)
             Circle()
-                .trim(from: 0, to: min(1.0, max(0.03, progress)))
+                .trim(from: 0, to: amount)
                 .stroke(
                     AngularGradient(
                         gradient: Gradient(colors: [accent, secondaryAccent, accent]),
@@ -427,10 +430,12 @@ struct WarmRingGauge: View {
                     style: StrokeStyle(lineWidth: 10, lineCap: .round)
                 )
                 .rotationEffect(.degrees(-90))
-                .animation(.spring(response: 0.6, dampingFraction: 0.8), value: progress)
+                .animation(reduceMotion ? nil : .smooth(duration: 0.65), value: amount)
+                .onAppear { appeared = true }
 
             VStack(spacing: 1) {
                 Text(primaryValue)
+                    .walkNumber(primaryValue)
                     .font(.system(.title2, design: .rounded, weight: .bold))
                     .monospacedDigit()
                     .lineLimit(1)
@@ -447,5 +452,64 @@ struct WarmRingGauge: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("今日遛狗时长进度")
         .accessibilityValue("\(primaryValue) \(unitLabel)，已完成 \(Int((min(1, max(0, progress)) * 100).rounded()))%")
+    }
+}
+
+struct WalkPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.77 : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.96 : 1)
+            .animation(reduceMotion ? nil : .spring(duration: configuration.isPressed ? 0.13 : 0.29, bounce: 0.2),
+                       value: configuration.isPressed)
+    }
+}
+
+private struct WalkNumber<Value: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let value: Value
+
+    func body(content: Content) -> some View {
+        content
+            .contentTransition(reduceMotion ? .identity : .numericText())
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.28), value: value)
+    }
+}
+
+extension View {
+    func walkNumber<Value: Equatable>(_ value: Value) -> some View {
+        modifier(WalkNumber(value: value))
+    }
+}
+
+struct WalkMapBadge: View {
+    let symbol: String
+    let tint: Color
+    var foreground: Color = .white
+    var size: CGFloat = 25
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.35, style: .continuous)
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.46, weight: .bold))
+            .foregroundStyle(foreground)
+            .frame(width: size, height: size)
+            .background(tint, in: shape)
+            .overlay(shape.strokeBorder(.white, lineWidth: 1.6))
+            .shadow(color: .black.opacity(0.19), radius: 3, y: 2)
+    }
+}
+
+extension WalkEventType {
+    var mapTint: Color {
+        switch self {
+        case .pee: .blue
+        case .poop: .brown
+        case .social: .purple
+        case .photo: .orange
+        case .note: .cyan
+        }
     }
 }

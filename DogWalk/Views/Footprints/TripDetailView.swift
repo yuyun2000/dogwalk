@@ -226,7 +226,7 @@ struct TripDetailView: View {
                     } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(walk.placeName ?? "户外散步")
+                                Text(walk.displayTitle)
                                     .font(.subheadline.weight(.medium))
                                     .foregroundStyle(palette.primaryText)
                                 Text(ChineseFormat.dateTime(walk.startDate))

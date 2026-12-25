@@ -132,12 +132,8 @@ public struct WidgetLogPeeControlIntent: AppIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult {
-        PendingWalkCommand.enqueue(PendingWalkCommand(action: .logPee))
-        var snap = WidgetWalkSnapshot.load()
-        snap.lastPeeDate = .now
-        snap.updatedAt = .now
-        snap.save()
-        WidgetCenter.shared.reloadAllTimelines()
+        let snap = WidgetWalkSnapshot.load()
+        PendingWalkCommand.enqueue(PendingWalkCommand(action: .logPee, walkID: snap.currentWalkID))
         Self.postDarwinNotification()
         return .result()
     }
@@ -156,12 +152,8 @@ public struct WidgetLogPoopControlIntent: AppIntent {
     public init() {}
 
     public func perform() async throws -> some IntentResult {
-        PendingWalkCommand.enqueue(PendingWalkCommand(action: .logPoop))
-        var snap = WidgetWalkSnapshot.load()
-        snap.lastPoopDate = .now
-        snap.updatedAt = .now
-        snap.save()
-        WidgetCenter.shared.reloadAllTimelines()
+        let snap = WidgetWalkSnapshot.load()
+        PendingWalkCommand.enqueue(PendingWalkCommand(action: .logPoop, walkID: snap.currentWalkID))
         WidgetLogPeeControlIntent.postDarwinNotification()
         return .result()
     }

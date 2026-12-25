@@ -10,6 +10,7 @@ public struct WidgetWalkSnapshot: Codable, Sendable {
     public var todayActiveSeconds: Int
     public var lastPoopDate: Date?
     public var lastPeeDate: Date?
+    public var currentWalkID: UUID?
     public var isWalkingNow: Bool
     public var currentWalkStartDate: Date?
     public var currentWalkDistanceMeters: Double
@@ -86,6 +87,7 @@ public struct PendingWalkCommand: Codable, Sendable {
     }
 
     public var id: UUID
+    public var walkID: UUID?
     public var action: Action
     public var dogID: UUID?
     public var stoolScore: Int?
@@ -95,12 +97,14 @@ public struct PendingWalkCommand: Codable, Sendable {
     public init(
         id: UUID = UUID(),
         action: Action,
+        walkID: UUID? = nil,
         dogID: UUID? = nil,
         stoolScore: Int? = nil,
         note: String? = nil,
         createdAt: Date = .now
     ) {
         self.id = id
+        self.walkID = walkID
         self.action = action
         self.dogID = dogID
         self.stoolScore = stoolScore
@@ -121,14 +125,28 @@ public struct PendingWalkCommand: Codable, Sendable {
         if let dir = commandDirectoryURL(),
            let data = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(command) {
             let fileURL = dir.appendingPathComponent("\(command.id.uuidString).json")
-            try? data.write(to: fileURL, options: .atomic)
-            return
+            if (try? data.write(to: fileURL, options: .atomic)) != nil { return }
         }
         let store = defaults ?? .standard
-        var existing = dequeueAll(defaults: store, clear: false)
+        var existing = store.data(forKey: WidgetWalkSnapshot.pendingCommandKey).flatMap {
+            try? DogWalkJSON.makeDecoder().decode([PendingWalkCommand].self, from: $0)
+        } ?? []
         existing.append(command)
         if let data = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(existing) {
             store.set(data, forKey: WidgetWalkSnapshot.pendingCommandKey)
+        }
+    }
+
+    public static func acknowledge(_ id: UUID, defaults: UserDefaults? = UserDefaults(suiteName: DogWalkSchema.appGroupID)) {
+        if let dir = commandDirectoryURL() {
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(id.uuidString).json"))
+        }
+        let store = defaults ?? .standard
+        let key = WidgetWalkSnapshot.pendingCommandKey
+        if let data = store.data(forKey: key),
+           let commands = try? DogWalkJSON.makeDecoder().decode([PendingWalkCommand].self, from: data),
+           let remaining = try? DogWalkJSON.makeEncoder(prettyPrinted: false).encode(commands.filter { $0.id != id }) {
+            store.set(remaining, forKey: key)
         }
     }
 

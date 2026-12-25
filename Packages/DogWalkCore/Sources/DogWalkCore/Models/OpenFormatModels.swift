@@ -303,6 +303,7 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
     public var dogIDs: [UUID]
     public var tripID: UUID?
     public var placeName: String?
+    public var placeEdited: Bool?
     public var cityName: String?
     public var note: String?
     public var events: [WalkEventDTO]
@@ -334,7 +335,7 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         case hkWorkoutID
         case dogIDs
         case tripID
-        case placeName
+        case placeName, placeEdited
         case cityName
         case note
         case events
@@ -367,6 +368,7 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         dogIDs: [UUID] = [],
         tripID: UUID? = nil,
         placeName: String? = nil,
+        placeEdited: Bool? = nil,
         cityName: String? = nil,
         note: String? = nil,
         events: [WalkEventDTO] = [],
@@ -397,6 +399,7 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         self.dogIDs = dogIDs
         self.tripID = tripID
         self.placeName = placeName
+        self.placeEdited = placeEdited
         self.cityName = cityName
         self.note = note
         self.events = events
@@ -430,6 +433,7 @@ public struct WalkRecordDTO: Codable, Hashable, Identifiable, Sendable {
         self.dogIDs = try c.decodeIfPresent([UUID].self, forKey: .dogIDs) ?? []
         self.tripID = try c.decodeIfPresent(UUID.self, forKey: .tripID)
         self.placeName = try c.decodeIfPresent(String.self, forKey: .placeName)
+        self.placeEdited = try c.decodeIfPresent(Bool.self, forKey: .placeEdited)
         self.cityName = try c.decodeIfPresent(String.self, forKey: .cityName)
         self.note = try c.decodeIfPresent(String.self, forKey: .note)
         self.events = try c.decodeIfPresent([WalkEventDTO].self, forKey: .events) ?? []

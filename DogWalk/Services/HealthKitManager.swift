@@ -3,6 +3,7 @@ import DogWalkCore
 import Foundation
 import HealthKit
 import Observation
+import SwiftData
 
 @MainActor
 @Observable
@@ -20,11 +21,11 @@ final class HealthKitManager {
         HKHealthStore.isHealthDataAvailable()
     }
 
-    /// 仅申请本 App 实际读取并展示的最小权限集合（移除了未使用的 activeEnergyBurned）。
     private var readTypes: Set<HKObjectType> {
         [
             HKObjectType.workoutType(),
             HKSeriesType.workoutRoute(),
+            HKQuantityType(.activeEnergyBurned),
             HKQuantityType(.distanceWalkingRunning),
             HKQuantityType(.heartRate)
         ]
@@ -34,18 +35,31 @@ final class HealthKitManager {
         [
             HKObjectType.workoutType(),
             HKSeriesType.workoutRoute(),
+            HKQuantityType(.activeEnergyBurned),
             HKQuantityType(.distanceWalkingRunning)
         ]
     }
 
-    func wakeWatchForSport(mode: HealthKitWorkoutWriteMode) {
+    func wakeWatchForSport(mode: HealthKitWorkoutWriteMode) async -> Bool {
         guard mode != .localOnly, isAvailable,
-              store.authorizationStatus(for: .workoutType()) == .sharingAuthorized else { return }
+              store.authorizationStatus(for: .workoutType()) == .sharingAuthorized else { return false }
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = mode == .outdoorWalking ? .walking : .other
         configuration.locationType = .outdoor
         // A failed launch leaves the ongoing phone recording untouched.
-        Task { try? await store.startWatchApp(toHandle: configuration) }
+        do {
+            try await store.startWatchApp(toHandle: configuration)
+            return true
+        } catch { return false }
+    }
+
+    var needsEnergyUpgrade: Bool {
+        isAvailable && store.authorizationStatus(for: .workoutType()) == .sharingAuthorized &&
+        store.authorizationStatus(for: HKQuantityType(.activeEnergyBurned)) == .notDetermined
+    }
+
+    var needsEnergyAuthorization: Bool {
+        isAvailable && store.authorizationStatus(for: HKQuantityType(.activeEnergyBurned)) != .sharingAuthorized
     }
 
     func requestAuthorization() async -> Bool {
@@ -81,6 +95,8 @@ final class HealthKitManager {
         distanceMeters: Double,
         points: [RoutePoint],
         pauseIntervals: [DateInterval] = [],
+        liveEnergy: [WatchEnergy] = [],
+        energyCoverage: (Bool) -> Void = { _ in },
         writeMode: HealthKitWorkoutWriteMode = .otherProtectVO2
     ) async -> UUID? {
         guard isAvailable, writeMode != .localOnly else { return nil }
@@ -101,6 +117,9 @@ final class HealthKitManager {
                 try await builder.addSamples([sample])
             }
 
+            let complete = await addActiveEnergy(to: builder, window: .init(start: startDate, end: endDate, pauses: pauseIntervals),
+                                  live: liveEnergy)
+            energyCoverage(complete)
             if !pauseIntervals.isEmpty {
                 var hkEvents: [HKWorkoutEvent] = []
                 for interval in pauseIntervals {
@@ -141,8 +160,12 @@ final class HealthKitManager {
                     )
                 }
                 if !clLocations.isEmpty {
-                    try await routeBuilder.insertRouteData(clLocations)
-                    _ = try await routeBuilder.finishRoute(with: workout, metadata: metadata)
+                    do {
+                        try await routeBuilder.insertRouteData(clLocations)
+                        _ = try await routeBuilder.finishRoute(with: workout, metadata: metadata)
+                    } catch {
+                        lastError = "训练已保存，路线写入失败。"
+                    }
                 }
             }
             return workout.uuid
@@ -150,6 +173,155 @@ final class HealthKitManager {
             lastError = "写入 Apple 健康失败：\(error.localizedDescription)"
             return nil
         }
+    }
+
+    // Only sensor samples from the requested window. HealthKit may withhold
+    // sourceRevision.productType even when the sample's device is a Watch.
+    private func watchSamples(_ type: HKQuantityType, in window: WalkHealthWindow) async throws -> [HKQuantitySample] {
+        let predicate = HKQuery.predicateForSamples(withStart: window.start, end: window.end,
+                                                     options: [.strictStartDate, .strictEndDate])
+        let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type, predicate: predicate)],
+                                            sortDescriptors: [])
+        return try await query.result(for: store).sorted { $0.startDate < $1.startDate }.filter { row in
+            WalkHealthWindow.isWatch(product: row.sourceRevision.productType, model: row.device?.model) &&
+            window.includes(row.startDate, row.endDate, manual: row.metadata?[HKMetadataKeyWasUserEntered] as? Bool == true)
+        }
+    }
+
+    private func cumulativeSamples(_ type: HKQuantityType, unit: HKUnit, in window: WalkHealthWindow) async throws -> [HKQuantitySample] {
+        let rows = try await watchSamples(type, in: window)
+        var selected = [HKQuantitySample]()
+        for row in rows {
+            let value = row.quantity.doubleValue(for: unit)
+            guard value.isFinite, value > 0, row.endDate > row.startDate,
+                  row.startDate >= (selected.last?.endDate ?? window.start) else { continue }
+            selected.append(row)
+        }
+        return selected
+    }
+
+    private func addActiveEnergy(to builder: HKWorkoutBuilder, window: WalkHealthWindow,
+                                 live: [WatchEnergy]) async -> Bool {
+        let type = HKQuantityType(.activeEnergyBurned)
+        guard store.authorizationStatus(for: type) == .sharingAuthorized else { return false }
+        do {
+            // Attach existing samples by identity. Never rewrite the same period
+            // as a second set of calories. The helper builder itself is discarded.
+            var samples = try await cumulativeSamples(HKQuantityType(.activeEnergyBurned), unit: .kilocalorie(), in: window)
+            let coverage = WalkEnergy.uncovered(live, existing: samples.map {
+                DateInterval(start: $0.startDate, end: $0.endDate)
+            }, window: window)
+            for segment in coverage.additions {
+                samples.append(HKQuantitySample(type: type,
+                    quantity: HKQuantity(unit: .kilocalorie(), doubleValue: segment.kilocalories),
+                    start: segment.start, end: segment.through))
+            }
+            if !samples.isEmpty {
+                try await builder.addSamples(samples.sorted { $0.startDate < $1.startDate })
+            }
+            return !coverage.partial && !samples.isEmpty
+        } catch {
+            lastError = "动态能量未能关联，继续保存训练与路线。"
+            return false
+        }
+    }
+
+    struct LocalReadout {
+        var status: String
+        var kilocalories: Double?
+        var workoutEnergy = false
+        var watchDistance: Double?
+    }
+
+    // Only the phone that recorded this walk may search the surrounding time
+    // window. A restored link by itself needs an exact local workout match.
+    func recoverWatchPulse(for walk: WalkEntity, in context: ModelContext) async -> LocalReadout {
+        let id = walk.id, start = walk.startDate, end = walk.endDate
+        let source = walk.source
+        guard (source == .phone || source == .watch), isAvailable, !DogWalkModelContainer.isStoreDemoMode,
+              AppSettingsStore.shared.hkWriteMode != .localOnly,
+              let link = LocalHealthBoundary.link(for: id, in: context),
+              link.hkWorkoutID != nil || (source == .phone && link.allowsTimeLookup),
+              start < end, end.timeIntervalSince(start) <= 24*3600 else { return .init(status: "unavailable") }
+        let pauses = link.pulsePauses.flatMap { try? JSONDecoder().decode([DateInterval].self, from: $0) }
+        let window = WalkHealthWindow(start: start, end: end, pauses: pauses ?? [])
+        let canSearch = source == .phone && link.allowsTimeLookup
+        let canMatchTime = canSearch && (pauses != nil || end.timeIntervalSince(start) - Double(walk.activeSeconds) <= 2)
+        // Older releases sometimes saved the workout and then lost its UUID
+        // on route failure. Match by our walk metadata, never by time alone.
+        let originalWorkoutID = link.hkWorkoutID
+        let predicate: NSPredicate
+        if let uuid = originalWorkoutID {
+            predicate = HKQuery.predicateForObject(with: uuid)
+        } else {
+            predicate = HKQuery.predicateForObjects(withMetadataKey: DogWalkSchema.workoutWalkIDMetadataKey,
+                                                     allowedValues: [id.uuidString])
+        }
+        let matches = (try? await fetchWorkouts(predicate: predicate))?.filter { found in
+            (found.uuid == originalWorkoutID || found.metadata?[DogWalkSchema.workoutWalkIDMetadataKey] as? String == id.uuidString) &&
+                abs(found.startDate.timeIntervalSince(start)) < 2 && abs(found.endDate.timeIntervalSince(end)) < 2
+        }
+        let workout = matches?.count == 1 ? matches?.first : nil
+        guard workout != nil || canSearch else { return .init(status: "unavailable") }
+        var result = LocalReadout(status: "empty")
+        var average = workout.flatMap(averageHeartRate(for:)).flatMap { (20...300).contains($0) ? $0 : nil }
+        let fromWorkout = average != nil
+        var count: Int?
+        if average == nil && (link.averageHeartRate == nil || link.healthSampleCount != nil) {
+            if canMatchTime {
+                do {
+                    var values = [Date: Double]()
+                    for sample in try await watchSamples(HKQuantityType(.heartRate), in: window) {
+                        let bpm = sample.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
+                        if (20...300).contains(bpm) { values[sample.startDate] = bpm }
+                    }
+                    if !values.isEmpty {
+                        count = values.count
+                        average = values.values.reduce(0, +) / Double(values.count)
+                    }
+                } catch { result.status = "queryFailed" }
+            } else if canSearch { result.status = "pauses" }
+        }
+        if let kcal = workout?.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?
+            .doubleValue(for: .kilocalorie()), kcal.isFinite, kcal > 0 {
+            result.kilocalories = kcal
+            result.workoutEnergy = true
+        } else if canMatchTime, let samples = try? await cumulativeSamples(HKQuantityType(.activeEnergyBurned), unit: .kilocalorie(), in: window), !samples.isEmpty {
+            result.kilocalories = samples.reduce(0) { $0 + $1.quantity.doubleValue(for: .kilocalorie()) }
+        }
+
+        if canMatchTime, let rows = try? await cumulativeSamples(HKQuantityType(.distanceWalkingRunning),
+                                                                 unit: .meter(), in: window), !rows.isEmpty {
+            result.watchDistance = rows.reduce(0) { $0 + $1.quantity.doubleValue(for: .meter()) }
+        }
+
+        guard !Task.isCancelled, walk.modelContext != nil, link.modelContext != nil,
+              link.hkWorkoutID == originalWorkoutID,
+              !walk.isDeleted, !link.isDeleted, walk.source == source,
+              walk.id == id, walk.startDate == start, walk.endDate == end, link.walkID == id,
+              AppSettingsStore.shared.hkWriteMode != .localOnly else { return .init(status: "changed") }
+        // A later sync can supply the workout statistic or more samples than
+        // the first lookup. Never overwrite a live stream with a time match.
+        let upgrade = link.averageHeartRate == nil || (link.healthSampleCount != nil &&
+            (fromWorkout || (count ?? 0) > (link.healthSampleCount ?? 0)))
+        let repairID = originalWorkoutID == nil && workout != nil
+        if link.averageHeartRate != nil { result.status = "existing" }
+        guard repairID || (upgrade && average != nil) else { return result }
+        let previous = (link.averageHeartRate, link.healthSampleCount, link.pulseFromWorkout, link.updatedAt)
+        if repairID { link.hkWorkoutID = workout?.uuid }
+        if upgrade, let average {
+            link.averageHeartRate = average
+            link.healthSampleCount = count
+            link.pulseFromWorkout = fromWorkout
+            result.status = "recovered"
+        }
+        link.updatedAt = .now
+        guard PersistenceHelper.save(context) else {
+            link.hkWorkoutID = originalWorkoutID
+            (link.averageHeartRate, link.healthSampleCount, link.pulseFromWorkout, link.updatedAt) = previous
+            return .init(status: "saveFailed")
+        }
+        return result
     }
 
     /// 读取最近 N 天的 Apple 健康户外步行及本应用以 `.other`（护 VO2 Max）写入的训练，用于历史回补与丢包兜底。

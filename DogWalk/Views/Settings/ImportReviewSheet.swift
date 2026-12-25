@@ -47,6 +47,11 @@ struct ImportReviewSheet: View {
                 Section("文件概览") {
                     LabeledContent("文件名", value: preview.sourceFilename)
                     LabeledContent("类型", value: preview.isFullBackup ? "备份恢复" : "单次 / 外部记录导入")
+                    if let settled = preview.gpxSettled, let walk = preview.envelope.walks.first {
+                        LabeledContent("距离", value: ChineseFormat.distance(walk.distanceMeters))
+                        Text(settled ? "使用文件中的结算距离与活动时长。" : "按轨迹点重新计算，可能包含暂停和定位漂移，里程与原记录可能不同。")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                     if preview.archiveFormatVersion >= 2 {
                         LabeledContent("格式", value: "v\(preview.archiveFormatVersion) 流式归档（按需读取媒体）")
                     }

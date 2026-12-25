@@ -12,19 +12,24 @@ final class Walk implements Closeable {
     static final int LIMIT = 8 * 3600;
     final int id, start;
     final File folder;
+    boolean watchOwned;
     final FileOutputStream journal;
     final BufferedOutputStream imu;
     private final ByteBuffer sample = Wire.buffer(21);
     int seconds, lat, lon, speed, activity, sprints, steps;
     double meters;
     boolean fix;
+    private final Gait motion = new Gait();
     private int peaks;
     private long lastPeak = -500_000_000L;
     private boolean raised;
     // Cadence is a proxy until a sustained, accurate GNSS segment calibrates it.
-    private double gyroEnergy, accelEnergy, calibrationMeters;
+    private double gyroEnergy, accelEnergy, gyroX, gyroY, gyroZ;
+    private final double[] calibrationMeters = new double[2];
+    private final int[] calibrationSteps = new int[2], lastCalibration = {-60, -60};
     private final double[] stride = {0.38, 0.72};
-    private int band = -1, previousPeakSecond = -10, previousPeakCount;
+    private int previousPeakSecond = -10, previousPeakCount, lastRun = -10;
+    private int lastCadence = -10;
     int intensity;
     private double heading = Double.NaN, courseOffset, north, east;
     private int courseSecond = -100;
@@ -42,7 +47,7 @@ final class Walk implements Closeable {
         if (fast >= 0.32 && fast <= 1.65) stride[1] = fast;
     }
     double stride(int index) { return stride[index]; }
-    private int calibrationSteps, accelSamples, gyroSamples, lastFix = -1;
+    private int accelSamples, gyroSamples, lastFix = -1;
     private double smoothLat, smoothLon;
     int accuracyByte = 255;
     boolean estimated;
@@ -113,8 +118,10 @@ final class Walk implements Closeable {
         sample.clear();
         sample.put((byte)type).putLong(nanos).putFloat(x).putFloat(y).putFloat(z);
         imu.write(sample.array());
+        motion.add(type, nanos, x, y, z);
         if (type == 4) {
             gyroSamples++;
+            gyroX += x; gyroY += y; gyroZ += z;
             gyroEnergy += x*x + y*y + z*z;
         }
         if (type != 1) return;
@@ -139,25 +146,37 @@ final class Walk implements Closeable {
         int elapsed = dt - seconds;
         seconds = dt;
         double rms = Math.sqrt(accelEnergy / Math.max(1, accelSamples));
-        intensity = accelSamples < 10 ? 0 : Math.min(7, (int)Math.floor(rms / 0.45));
+        intensity = accelSamples < 10 ? 0 : Math.min(7, (int)Math.floor(rms / 1.5));
         boolean quiet = accelSamples >= 10 && accelEnergy < accelSamples * 0.30 * 0.30
             && (gyroSamples == 0 || gyroEnergy < gyroSamples * 0.12 * 0.12);
-        boolean shaking = gyroSamples >= 10 && gyroEnergy > gyroSamples * 4.0 * 4.0;
+        boolean highRotation = gyroSamples >= 10 && gyroEnergy > gyroSamples * 4.0 * 4.0;
+        // Repeated alternating rotation on a moving harness differs from an isolated
+        // knock or a sustained spin. Keep raw cadence even after a rejected second.
+        double net = gyroX*gyroX + gyroY*gyroY + gyroZ*gyroZ;
+        boolean alternating = net < 0.36 * gyroEnergy * gyroSamples;
+        boolean cadence = elapsed == 1 && accelSamples >= 20 && peaks >= 2 && peaks <= 5;
+        boolean sustained = cadence && dt - lastCadence == 1;
+        if (cadence) lastCadence = dt;
         accelSamples = gyroSamples = 0;
-        accelEnergy = gyroEnergy = 0;
-        if (quiet || shaking) peaks = 0;
+        accelEnergy = gyroEnergy = gyroX = gyroY = gyroZ = 0;
+
+        fix = accuracy > 0 && accuracy <= 25 && Math.abs(latitude) <= 90
+            && Math.abs(longitude) <= 180 && (latitude != 0 || longitude != 0);
+        boolean reliableSpeed = fix && mps >= 0 && mps <= 18 && speedError >= 0
+            && speedError <= Math.min(1.5, Math.max(0.35, mps * 0.5));
+        boolean walkingSpeed = reliableSpeed && mps >= 0.45 && mps > 1.5 * speedError;
+        boolean stopped = reliableSpeed && mps < 0.2 && speedError <= 0.2;
+        boolean shaking = highRotation && !(cadence && alternating && rms >= 1.2 &&
+            (walkingSpeed || (sustained && !stopped)));
+        if (quiet || shaking || stopped) peaks = 0;
         boolean rhythmic = peaks > 0 && previousPeakSecond == dt - 1;
         boolean slowPair = peaks == 1 && rhythmic;
         int lastPeaks = previousPeakCount;
         previousPeakCount = peaks;
         if (peaks > 0) previousPeakSecond = dt;
 
-        fix = accuracy > 0 && accuracy <= 25 && Math.abs(latitude) <= 90
-            && Math.abs(longitude) <= 180 && (latitude != 0 || longitude != 0);
-        boolean reliableSpeed = fix && mps >= 0 && mps <= 18 && speedError >= 0
-            && speedError <= Math.min(1.5, Math.max(0.35, mps * 0.5));
         boolean moving = !quiet && !shaking && (peaks >= 1 ||
-            (reliableSpeed && mps >= 0.45 && mps > 1.5 * speedError) ||
+            walkingSpeed ||
             (fix && accuracy <= 8 && mps >= 0.65 && mps <= 18));
         // Never bridge a long gap. Poor fixes are downweighted, not summed as path lengths.
         if (fix && lastFix >= 0 && dt - lastFix <= 6) {
@@ -187,8 +206,16 @@ final class Walk implements Closeable {
         boolean useSpeed = fix && reliableSpeed && moving && mps >= 0.35 && mps > speedError;
         speed = useSpeed ? Math.round(mps * 100) : 0;
         int previous = activity;
-        boolean running = speed >= 220 || (peaks >= 4 && lastPeaks >= 3 && rhythmic);
-        activity = shaking ? 4 : speed >= 450 ? 3 : running ? 2 :
+        // High peak counts also occur at walking speed. Carry a measured run
+        // through brief dropouts only, not every four-peak second.
+        if (speed >= 220) lastRun = dt;
+        boolean fastStride = speed >= 220 || (!useSpeed && dt - lastRun <= 3
+            && peaks >= 4 && lastPeaks >= 3 && rhythmic);
+        // IMU evidence changes the label only. Never infer a longer stride,
+        // a sprint or a measured speed from the frequency of body motion.
+        boolean runPattern = motion.running(dt, rms, sustained && alternating && !shaking
+            && !stopped && (!reliableSpeed || mps >= 1.25));
+        activity = shaking ? 4 : speed >= 450 ? 3 : fastStride || runPattern ? 2 :
             speed >= 35 || peaks >= 2 || slowPair ? 1 : 0;
         if (activity == 3 && previous != 3) ++sprints;
         int delta = activity == 0 ? 0 : Math.min(255, peaks);
@@ -196,25 +223,26 @@ final class Walk implements Closeable {
         // Each one-second bin has exactly one source. Never extrapolate across process death.
         boolean fallback = !useSpeed && delta > 0;
         double before = meters;
-        int gait = running ? 1 : 0;
-        if (band != gait || !useSpeed || !rhythmic || accuracy > 8 || speedError > 0.4 ||
-            delta < 2 || mps < 0.6 || mps > 7 || elapsed != 1) {
-            band = gait;
-            calibrationMeters = 0;
-            calibrationSteps = 0;
-        }
+        int gait = fastStride ? 1 : 0;
         if (useSpeed) {
             meters += mps;
-            if (elapsed == 1 && accuracy <= 8 && speedError <= 0.4 && delta >= 2
+            if (elapsed == 1 && accuracy <= 8 && speedError <= 0.8 && delta >= 2 && delta <= 5
                     && mps >= 0.6 && mps <= 7) {
-                calibrationMeters += mps;
-                calibrationSteps += delta;
-                if (calibrationSteps >= 20) {
-                    double observed = calibrationMeters / calibrationSteps;
-                    if (observed >= (running ? 0.32 : 0.18) && observed <= (running ? 1.65 : 0.95))
+                // Only add matched speed/peak pairs. A single missing speed sample
+                // must not discard all prior evidence or add its time to a fix.
+                if (dt - lastCalibration[gait] > 30) {
+                    calibrationSteps[gait] = 0;
+                    calibrationMeters[gait] = 0;
+                }
+                lastCalibration[gait] = dt;
+                calibrationMeters[gait] += mps;
+                calibrationSteps[gait] += delta;
+                if (calibrationSteps[gait] >= 20) {
+                    double observed = calibrationMeters[gait] / calibrationSteps[gait];
+                    if (observed >= (fastStride ? 0.32 : 0.18) && observed <= (fastStride ? 1.65 : 0.95))
                         stride[gait] += 0.3 * (observed - stride[gait]);
-                    calibrationSteps = 0;
-                    calibrationMeters = 0;
+                    calibrationSteps[gait] = 0;
+                    calibrationMeters[gait] = 0;
                 }
             }
         } else if (fallback) {
@@ -279,6 +307,19 @@ final class Walk implements Closeable {
         }
     }
 
+    // The display can show a provisional gait. Confirm IMU-only runs in the
+    // completed file using adjacent seconds, never across a pause or restart.
+    private static void confirmRuns(ByteBuffer rows, int count) {
+        for (int i=0; i<count; i++) {
+            int p = 8 + i*20;
+            if (rows.get(p+13) != 2 || rows.getShort(p+10) >= 220) continue;
+            int time = Short.toUnsignedInt(rows.getShort(p));
+            boolean before = i > 0 && rows.get(p-7) == 2 && rows.getShort(p-20) == time-1;
+            boolean after = i+1 < count && rows.get(p+33) == 2 && rows.getShort(p+20) == time+1;
+            if (!before && !after) rows.put(p+13, (byte)1);
+        }
+    }
+
     static void finish(File folder) throws IOException {
         File file = new File(folder, "walk.part");
         if (!file.isFile() || new File(folder, "walk.dwck").exists()) return;
@@ -286,6 +327,7 @@ final class Walk implements Closeable {
         ByteBuffer src = Wire.wrap(Files.readAllBytes(file.toPath()));
         int id = src.getInt(), start = src.getInt(), n = src.remaining() / 20;
         closeGaps(src, n);
+        confirmRuns(src, n);
         ByteBuffer dst = Wire.buffer(42 + 16*n);
         dst.position(38);
         int[] times = new int[4];
@@ -308,7 +350,7 @@ final class Walk implements Closeable {
             meters = src.getInt();
         }
         dst.position(0);
-        dst.putInt(0x4b435744).put((byte)1).put((byte)((gps ? 2 : 0) | (new File(folder, "watch").exists() ? 4 : 0))).putShort((short)0)
+        dst.putInt(0x4b435744).put((byte)1).put((byte)(32 | 8 | (gps ? 2 : 0) | (new File(folder, "watch").exists() ? 4 : 0))).putShort((short)0)
             .putInt(id).putInt(start).putInt(elapsed).putInt(meters);
         for (int t : times) dst.putShort((short)t);
         dst.putShort((short)sprint).putShort((short)maxSpeed).putShort((short)n);

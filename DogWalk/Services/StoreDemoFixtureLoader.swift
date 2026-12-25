@@ -126,6 +126,9 @@ enum StoreDemoFixtureLoader {
         settings.poopOverdueHours = 14
         settings.hkWriteMode = .otherProtectVO2
         settings.showFullHome = true
+        if requestedScreen == "sources" {
+            settings.uiLayout.phoneHomeModules = settings.uiLayout.phoneHomeModules.filter { $0.kind == .recentWalks }
+        }
 
         if requestedTheme == "layout" {
             // Exercise the same paste, merge and persistence path as the import sheet.
@@ -342,7 +345,40 @@ enum StoreDemoFixtureLoader {
                 updatedAt: end
             )
             context.insert(walk)
-            LocalHealthBoundary.upsertLink(walkID: walkID, averageHeartRate: spec.heartRate, in: context)
+            if ["stats", "sources", "collarDetail"].contains(requestedScreen ?? "") && spec.jitterSeed == 2 {
+                walk.source = .phone
+                var sample = DogCollarActivityMetrics(fusedDistanceMeters: 1572, restSeconds: 120,
+                    walkSeconds: 923, trotSeconds: 190, sprintSeconds: 12, sprintCount: 3, maxSpeedMPS: 5)
+                sample.estimatedSteps = 3510
+                sample.wearerID = migaoID
+                sample.shakeSeconds = 15
+                sample.highIntensitySeconds = 212
+                sample.includesStepDistance = true
+                if requestedScreen == "collarDetail" {
+                    sample.collarOffsetSeconds = 15
+                    sample.leashMeters = 3
+                    let duration = walk.activeSeconds - 15
+                    sample.gaitSamples = Data((0..<duration).map { $0 % 60 < 5 ? UInt8(2) : UInt8(1) })
+                    var track = [RoutePoint]()
+                    for second in 16...(walk.activeSeconds - 32) {
+                        guard let i = points.firstIndex(where: { $0.timestampOffsetSeconds >= Double(second) }), i > 0 else { continue }
+                        var a = points[i-1]
+                        let b = points[i]
+                        let f = (Double(second)-a.timestampOffsetSeconds)/(b.timestampOffsetSeconds-a.timestampOffsetSeconds)
+                        a.latitude += (b.latitude-a.latitude)*f
+                        a.longitude += (b.longitude-a.longitude)*f + 0.000015
+                        a.timestampOffsetSeconds = Double(second)
+                        track.append(a)
+                    }
+                    walk.updateDogRoute(track)
+                }
+                walk.dogActivity = sample
+                walk.dogDistanceMeters = sample.fusedDistanceMeters
+                LocalHealthBoundary.upsertLink(walkID: walkID, averageHeartRate: spec.heartRate,
+                    helperFixes: 800, fusedFixes: 410, watchPulseCount: 170, in: context)
+            } else {
+                LocalHealthBoundary.upsertLink(walkID: walkID, averageHeartRate: spec.heartRate, in: context)
+            }
 
             let primaryDog = spec.dogs.first ?? migaoID
             for i in 0..<spec.peeCount {

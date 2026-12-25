@@ -9,6 +9,13 @@ public struct DogCollarActivityMetrics: Codable, Hashable, Equatable, Sendable {
     public var shakeSeconds: Int?
     public var highIntensitySeconds: Int?
     public var leashCorrections: Int?
+    /// nil predates per-walk settings. Zero explicitly records free roaming.
+    public var leashMeters: Double?
+    public var wearerID: UUID?
+    public var motionRevision: Int?
+    /// One byte per completed collar second. No coordinates or owner signals.
+    public var gaitSamples: Data?
+    public var collarOffsetSeconds: Double?
     public var fusedDistanceMeters: Double
     public var restSeconds: Int
     public var walkSeconds: Int

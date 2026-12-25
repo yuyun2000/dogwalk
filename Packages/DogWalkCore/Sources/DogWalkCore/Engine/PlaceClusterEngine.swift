@@ -46,11 +46,11 @@ public struct TripSuggestion: Identifiable, Equatable, Sendable {
 
 public enum PlaceClusterEngine {
     /// 只展示这个地点所属遛狗中的实地打点，不能用遛狗中心或地名补全缺失坐标。
-    public static func recentSocialEvents(for place: PlaceCluster, events: [WalkEventDTO]) -> [WalkEventDTO] {
+    public static func recentSocialEvents(for place: PlaceCluster, events: [WalkEventDTO], dogID: UUID? = nil) -> [WalkEventDTO] {
         guard let center = place.centroid, center.isValid else { return [] }
         let walks = Set(place.walkIDs)
         let nearby = events.filter { event in
-            guard event.type == .social, let id = event.walkID, walks.contains(id),
+            guard dogID == nil || event.dogID == dogID, event.type == .social, let id = event.walkID, walks.contains(id),
                   let lat = event.latitude, let lon = event.longitude else { return false }
             let point = GeoCoordinate(latitude: lat, longitude: lon)
             return point.isValid && GeoMath.distanceMeters(from: center, to: point) <= 200

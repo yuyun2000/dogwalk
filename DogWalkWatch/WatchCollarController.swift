@@ -35,6 +35,7 @@ final class WatchCollarController: NSObject, @preconcurrency CBCentralManagerDel
     private var attempts = 0
     private var confirmed: UUID?
     var needsRetry: Bool { next != nil && next?.walk != confirmed || next?.stop == true }
+    var confirmedRecording: Bool { state.active != nil && state.active?.walk == confirmed }
     private(set) var message: String?
     private var next: Request? { state.stops.first ?? state.active }
 

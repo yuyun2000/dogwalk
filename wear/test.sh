@@ -5,8 +5,9 @@ export JAVA_HOME=${JAVA_HOME:-"$PWD/.local/jdk/amazon-corretto-17.jdk/Contents/H
 export PATH="$JAVA_HOME/bin:$PATH"
 mkdir -p build
 out=$(mktemp -d "$PWD/build/test.XXXXXX")
-javac --release 11 -encoding UTF-8 -d "$out" src/{Wire,Walk}.java tests/Fixture.java
+javac --release 11 -encoding UTF-8 -d "$out" src/{Wire,Walk,Gait}.java tests/{Fixture,Replay,GaitSimulation}.java
 java -ea -cp "$out" com.yunxuanwu.dogwalk.collar.Fixture "$out"
+java -ea -cp "$out" com.yunxuanwu.dogwalk.collar.Replay "$out/00000069/walk.dwck" "$out/00000069/imu.bin" "$out"
 opts=(--package-path ../Packages/DogWalkCore --scratch-path "$PWD/.local/swift")
 swift build "${opts[@]}"
 bin=$(swift build "${opts[@]}" --show-bin-path)

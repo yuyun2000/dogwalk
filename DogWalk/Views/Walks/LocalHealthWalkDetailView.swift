@@ -16,6 +16,7 @@ struct LocalHealthWalkDetailView: View {
 
     @Query(sort: \DogEntity.createdAt) private var dogs: [DogEntity]
 
+    @Query(sort: \WalkEventEntity.timestamp) private var allEvents: [WalkEventEntity]
     @State private var camera: MapCameraPosition = .automatic
     @State private var cachedRouteCoords: [CLLocationCoordinate2D] = []
     @State private var showDeleteConfirm = false
@@ -62,7 +63,17 @@ struct LocalHealthWalkDetailView: View {
                     metricTile("遛狗时长", ChineseFormat.duration(TimeInterval(walk.activeSeconds)), icon: "clock")
                     metricTile("步行距离", ChineseFormat.distance(walk.distanceMeters), icon: "figure.walk")
                     metricTile("平均配速", ChineseFormat.pace(distanceMeters: walk.distanceMeters, durationSeconds: TimeInterval(walk.activeSeconds)), icon: "speedometer")
-                    metricTile("人端平均心率", walk.averageHeartRate.map(ChineseFormat.heartRate) ?? "—", icon: "heart")
+                    if let bpm = walk.averageHeartRate { metricTile("人端平均心率", ChineseFormat.heartRate(bpm), icon: "heart") }
+                    if let steps = walk.stepCount { metricTile("我的步数", "\(steps) 步", icon: "shoeprints.fill") }
+                }
+                let marks = allEvents.filter { $0.walkID == walk.id }
+                if !marks.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("散步打点").font(.headline)
+                        ForEach(marks) { event in
+                            LabeledContent(event.type.displayName, value: event.timestamp.formatted(date: .omitted, time: .shortened))
+                        }
+                    }.warmCard(palette)
                 }
 
                 VStack(alignment: .leading, spacing: 8) {
@@ -115,6 +126,9 @@ struct LocalHealthWalkDetailView: View {
         }
         .confirmationDialog("删除这条本机 Apple 健康补录？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {
             Button("删除（不影响系统健康 App 原记录）", role: .destructive) {
+                for event in allEvents where event.walkID == walk.id { context.delete(event) }
+                let exposures = (try? context.fetch(FetchDescriptor<SocialExposureEntity>())) ?? []
+                for item in exposures where item.walkID == walk.id { context.delete(item) }
                 context.delete(walk)
                 _ = PersistenceHelper.save(context)
                 session.afterDataChanged(context: context)

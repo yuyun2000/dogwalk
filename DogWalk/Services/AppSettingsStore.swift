@@ -11,6 +11,8 @@ final class AppSettingsStore {
     static let publicPrivacyPolicyURL = URL(string: "https://yuyun2000.github.io/dogwalk/privacy.html")!
     static let publicSupportURL = URL(string: "https://yuyun2000.github.io/dogwalk/support.html")!
     static let supportEmail = "martinyun@gmail.com"
+    static let icpFilingNumber = "粤ICP备2026215529号-1A"
+    static let icpFilingURL = URL(string: "https://beian.miit.gov.cn/")!
 
     private let defaults: UserDefaults
 

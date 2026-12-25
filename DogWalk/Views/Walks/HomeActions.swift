@@ -84,7 +84,7 @@ struct HomeActions: View {
             .contentShape(outline)
             .shadow(color: main && !minimal ? tint.opacity(0.18) : .clear, radius: 7, y: 3)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WalkPressStyle())
         .accessibilityLabel(title(item))
     }
 

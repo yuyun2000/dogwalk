@@ -25,7 +25,7 @@
     <p class="eyebrow">PRIVACY POLICY</p>
     <h1>带狗去（DogWalk）隐私政策</h1>
     <div class="meta-box">
-      <strong>更新日期：</strong>2026-12-15（生效日期 2026-12-14）<br>
+      <strong>更新日期：</strong>2026-12-25（生效日期 2026-12-14）<br>
       <strong>开发者：</strong>带狗去（DogWalk）个人开发者（中国大陆，与 App Store 供应商信息一致）<br>
       <strong>隐私与支持邮箱：</strong><a href="mailto:martinyun@gmail.com">martinyun@gmail.com</a>
     </div>
@@ -61,14 +61,17 @@
     <h2>4. Apple 健康（HealthKit，可选）</h2>
     <p>「带狗去」仅在你主动开启并授予对应系统权限后访问 Apple 健康（HealthKit）：</p>
     <ul>
-      <li><strong>读取</strong>　经授权，应用可读取步行和部分其他体能训练、GPS 路线、步行距离与遛狗者的心率，用于手动补录或展示运动信息。Apple Watch 还会请求读取活动能量，用于记录训练。</li>
-      <li><strong>写入</strong>　在「设置 → Apple 健康」可选择「其他体能训练」（默认）或「户外步行」。经授权，训练、步行距离及路线会写入 Apple 健康，手表还可写入活动能量。选择不写入 Apple 健康不会改变 iCloud 对普通遛狗记录的同步设置。</li>
-      <li><strong>本机存储</strong>　从 Apple 健康补录的训练和路线、关联的训练标识及平均心率存放在独立的本机健康库中。应用会为该库设置系统备份排除标记，不通过 CloudKit 或 Agent 同步目录导出这些数据，也不将其用于广告或营销。主动生成的离线 <code>.dogwalk</code> 备份会包含这些数据，文件未加密，请妥善保存。</li>
+      <li><strong>读取</strong>　经授权，应用可读取步行和部分其他体能训练、GPS 路线、步行距离、心率及动态能量，用于补录、核对和展示遛狗者的运动信息。</li>
+      <li><strong>写入</strong>　在「设置 → Apple 健康」可选择「其他体能训练」（默认）或「户外步行」。经授权，iPhone 或 Apple Watch 可将训练、步行距离、路线及可用的动态能量保存到 Apple 健康。选择不写入 Apple 健康不会改变 iCloud 对普通遛狗记录的同步设置。</li>
+      <li><strong>本机存储</strong>　从 Apple 健康补录的训练和路线、关联的训练标识、步数和平均心率存放在独立的本机健康库中。应用会为该库设置系统备份排除标记，不通过 CloudKit 或 Agent 同步目录导出这些数据，也不将其用于广告或营销。主动生成的离线 <code>.dogwalk</code> 备份会包含这些数据，文件未加密，请妥善保存。</li>
     </ul>
 
-    <h2>5. Apple Watch 协同与独立记录</h2>
+    <h2>5. Apple Watch 协同、独立记录与可选蓝牙项圈</h2>
     <p>
-      配对后，iPhone 与 Apple Watch 通过 WatchConnectivity 传递狗狗档案摘要、外观布局与进行中的遛狗状态。Apple Watch 也可独立记录，待连接恢复后，系统会安排传送记录、路线和打点，以及经授权获取的平均心率和训练标识。
+      配对后，iPhone 与 Apple Watch 通过 WatchConnectivity 传递狗狗档案摘要、外观布局与进行中的遛狗状态。经运动与健身授权，手机或手表可通过计步数据估算定位不足时的步行距离。手机发起运动模式时，手表可向配对手机回传本次训练的心率和动态能量，用于展示和保存训练。Apple Watch 也可独立记录，待连接恢复后，系统会安排传送记录、路线和打点，以及经授权获取的平均心率和训练标识。
+    </p>
+    <p>
+      如果你主动在「设置 → 蓝牙项圈」中扫描或配对兼容蓝牙项圈，应用会请求蓝牙权限以近场同步狗狗运动强度与轨迹，相关数据仅存于本机及你开启的 iCloud 私有空间。若你主动设置走失寻主联系电话，号码仅保存在项圈设备本地用于离线展示，应用不读取通讯录，也不会上传该号码。
     </p>
 
     <h2>6. 照片与相册访问</h2>
@@ -89,7 +92,7 @@
 
     <h2>9. 数据导出、保留与删除权</h2>
     <ul>
-      <li><strong>离线备份</strong>　在「设置 → iCloud 云同步、备份与遛狗人」生成 <code>.dogwalk</code> 备份，可选是否包含照片和头像。无图备份也可能包含精确路线、备注和健康数据。普通遛狗记录还可在详情页单独分享 GPX 轨迹。</li>
+      <li><strong>离线备份</strong>　在「设置 → iCloud 云同步、备份与遛狗人」生成 <code>.dogwalk</code> 备份，可选是否包含照片和头像。无图备份也可能包含精确路线、备注和健康数据。普通遛狗记录还可在详情页单独分享 GPX 轨迹，其中包含定位、时间、带坐标的打点及备注、结算距离和活动时长。</li>
       <li><strong>删除记录</strong>　在应用中可删除遛狗记录、照片、狗狗档案或旅行日记。已同步记录的删除也会通过 iCloud 同步。可在系统「设置 → Apple 账号 → iCloud」中管理云端数据。删除应用不会删除先前导出的文件或 Apple 健康中的原始训练。</li>
     </ul>
 
@@ -109,7 +112,7 @@
       <a href="support.html">技术支持</a>
       <a href="mailto:martinyun@gmail.com">martinyun@gmail.com</a>
     </p>
-    <p>© 2026 带狗去（DogWalk）个人开发者 · 更新日期：2026-12-15</p>
+    <p>© 2026 带狗去（DogWalk）个人开发者 · 更新日期：2026-12-25 · <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">粤ICP备2026215529号-1A</a></p>
   </footer>
 </body>
 </html>

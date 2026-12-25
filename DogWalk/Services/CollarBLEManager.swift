@@ -101,6 +101,7 @@ final class CollarBLEManager: NSObject {
     private(set) var isScanning = false
     private(set) var liveStatus: CollarStatusPacket?
     private(set) var gpsDiagnostic: CollarGPSDiagnostic?
+    private(set) var lastDogFix: Date?
     private(set) var liveDogPoints: [RoutePoint] = []
     private(set) var liveDogDistanceMeters: Double = 0
     private(set) var liveDogSteps: Int?
@@ -130,6 +131,19 @@ final class CollarBLEManager: NSObject {
     private var modelContext: ModelContext?
     private var discoveredPeripherals: [UUID: CBPeripheral] = [:]
     private var connectedPeripheral: CBPeripheral?
+    private var finderCharacteristic: CBCharacteristic?
+    private(set) var hasFinder: Bool?
+    private(set) var finderNote: String?
+    private var finderPending: Bool?
+    var canSetFinder: Bool { hasCompletedHandshake && finderCharacteristic != nil && finderPending == nil && hasFinder != nil }
+    func setFinder(_ text: String?) {
+        guard canSetFinder, let phone = connectedPeripheral, let char = finderCharacteristic,
+              phone.identifier.uuidString == AppSettingsStore.shared.pairedCollarPeripheralID,
+              let packet = CollarFinder.packet(text) else { return }
+        finderPending = text != nil
+        finderNote = "等待项圈确认…"
+        phone.writeValue(packet, for: char, type: .withResponse)
+    }
     private var ctrlCharacteristic: CBCharacteristic?
     private var statusCharacteristic: CBCharacteristic?
     private var dataStreamCharacteristic: CBCharacteristic?
@@ -157,7 +171,9 @@ final class CollarBLEManager: NSObject {
     private struct PendingStop: Codable {
         let walkID: UUID
         let discard: Bool
+        var wearerID: UUID?
     }
+    private var activeWearerID: UUID?
     private var attemptedStart = false
     private var startCheck: Task<Void, Never>?
     private var activeDeviceID: String?
@@ -388,6 +404,7 @@ final class CollarBLEManager: NSObject {
         activePhoneWalkID = walkID
         liveDogSteps = nil
         liveDogPoints = []
+        lastDogFix = nil
         liveDogDistanceMeters = 0
 
         if !isConnected {
@@ -446,7 +463,9 @@ final class CollarBLEManager: NSObject {
         activeCollarSessionID = nil
         attemptedStart = false
         activePhoneWalkID = nil
+        activeWearerID = nil
         activeDeviceID = nil
+        lastDogFix = nil
         liveDogPoints = []
         liveDogDistanceMeters = 0
     }
@@ -499,10 +518,18 @@ final class CollarBLEManager: NSObject {
         queueStop(sid, walkID: id, discard: discard)
     }
 
+    static let awaitingStopMessage = "主人记录已保存，项圈停止待确认。请保持项圈在附近。"
+    private var awaitingStopSession: UInt32?
+    func trackStopConfirmation(for id: UUID) -> Bool {
+        awaitingStopSession = pendingStops.first { $0.value.walkID == id }?.key
+        return awaitingStopSession != nil
+    }
+
     func queueStop(_ sid: UInt32, walkID: UUID, discard: Bool) {
         let previous = pendingStops[sid]
         guard previous == nil || previous?.walkID == walkID else { return }
-        pendingStops[sid] = PendingStop(walkID: walkID, discard: discard || previous?.discard == true)
+        pendingStops[sid] = PendingStop(walkID: walkID, discard: discard || previous?.discard == true,
+                                       wearerID: previous?.wearerID ?? (activePhoneWalkID == walkID ? activeWearerID : nil))
         guard hasCompletedHandshake else { return }
         sendCommand(.stopWalk(sessionId: sid))
         stopWalkPullTask?.cancel()
@@ -592,6 +619,10 @@ final class CollarBLEManager: NSObject {
         connectedPeripheral = nil
         grantReadAttempts = 0
         supportsProfile = false
+        finderCharacteristic = nil
+        hasFinder = nil
+        finderNote = nil
+        finderPending = nil
         grantCharacteristic = nil
         ctrlCharacteristic = nil
         statusCharacteristic = nil
@@ -714,6 +745,7 @@ final class CollarBLEManager: NSObject {
             let dogs = WalkSessionManager.shared.activeDogIDs
             if let dog = AppSettingsStore.shared.pairedCollarDogID ?? (dogs.count == 1 ? dogs.first : nil),
                dogs.contains(dog) {
+                activeWearerID = dog
                 var token = WatchCollarLink.sessionID(dog).littleEndian
                 payload = Data([9]) + payload[1..<9]
                 withUnsafeBytes(of: &token) { payload.append(contentsOf: $0) }
@@ -730,6 +762,11 @@ final class CollarBLEManager: NSObject {
             let packet = try CollarStatusPacket.decode(data)
             let recovered = liveStatus?.mode == .savePending && packet.mode != .savePending
             liveStatus = packet
+            if awaitingStopSession != nil, packet.mode == .idle || packet.mode == .charging,
+               WalkSessionManager.shared.statusBanner == Self.awaitingStopMessage {
+                awaitingStopSession = nil
+                WalkSessionManager.shared.statusBanner = "主人记录已保存，项圈已停止采集。"
+            }
             if recovered && (!pendingStops.isEmpty || AppSettingsStore.shared.collarAutoSyncEnabled) {
                 requestList()
             }
@@ -759,6 +796,7 @@ final class CollarBLEManager: NSObject {
                         horizontalAccuracy: accuracy,
                         altitude: nil
                     )
+                    if accuracy <= 18 { lastDogFix = .now }
                     if shouldAppendLiveDogPoint(point) {
                         liveDogPoints.append(point)
                     }
@@ -818,6 +856,12 @@ final class CollarBLEManager: NSObject {
                 listTimeoutTask?.cancel()
                 listTimeoutTask = nil
                 var pending = pendingStops
+                if summaries.contains(where: { $0.sessionId == self.awaitingStopSession }),
+                   WalkSessionManager.shared.statusBanner == Self.awaitingStopMessage,
+                   self.liveStatus?.mode != .walking {
+                    awaitingStopSession = nil
+                    WalkSessionManager.shared.statusBanner = "主人记录已保存，项圈记录已就绪。"
+                }
                 for item in summaries where item.isSynced { pending[item.sessionId] = nil }
                 pendingStops = pending
                 let unsynced = summaries.filter { !$0.isSynced && $0.sessionId != activeCollarSessionID }
@@ -1010,11 +1054,18 @@ final class CollarBLEManager: NSObject {
         let deviceName = connectedDeviceName ?? "DogWalk-Collar"
         var metrics = payload.toActivityMetrics(collarDeviceName: deviceName)
         func route(_ target: WalkEntity?) -> [RoutePoint] {
+            let leash = UserDefaults.standard.double(forKey: "collar.leashMeters")
+            metrics.leashMeters = (1...15).contains(leash) ? leash : 0
+            if let wearer = pendingStops[payload.sessionId]?.wearerID, target?.dogIDs.contains(wearer) == true {
+                metrics.wearerID = wearer
+            } else if let ids = target?.dogIDs, ids.count == 1 { metrics.wearerID = ids.first }
+            metrics.collarOffsetSeconds = payload.startDate.timeIntervalSince(target?.startDate ?? payload.startDate)
             let result = payload.correctedRoute(owner: target?.routePoints ?? [],
                 ownerStart: target?.startDate ?? payload.startDate,
-                leash: UserDefaults.standard.double(forKey: "collar.leashMeters"))
+                leash: leash)
             if result.adjusted > 0 { metrics.leashCorrections = result.adjusted }
-            return GeoMath.thin(points: result.points, minDistanceMeters: 2.0, minIntervalSeconds: 1.0)
+            // Keep the second-by-second sequence for stops, turnarounds and later watch merges.
+            return result.points
         }
         let fusedDist = Double(payload.fusedDistanceMeters)
 
@@ -1122,17 +1173,16 @@ final class CollarBLEManager: NSObject {
             if ok {
                 WalkSessionManager.shared.statusBanner = "已同步 1 条项圈离线遛狗记录（\(ChineseFormat.distance(fusedDist))）"
                 WalkSessionManager.shared.afterDataChanged(context: context)
-                if let firstPoint = dogPoints.first {
-                    let coord = GeoCoordinate(latitude: firstPoint.latitude, longitude: firstPoint.longitude)
+                if !dogPoints.isEmpty {
                     let container = context.container
                     Task {
-                        let (place, city) = await Self.reverseGeocode(coordinate: coord)
+                        let (place, city) = await WalkSessionManager.walkPlace(dogPoints, speedLimit: 18)
                         guard place != nil || city != nil else { return }
                         let bg = ModelContext(container)
                         bg.autosaveEnabled = false
                         if let walks = try? bg.fetch(FetchDescriptor<WalkEntity>()),
                            let latest = walks.first(where: { $0.id == walkID }),
-                           latest.placeName == nil {
+                           latest.placeName == nil, latest.placeEdited != true {
                             latest.placeName = place
                             latest.cityName = latest.cityName ?? city
                             latest.updatedAt = .now
@@ -1145,14 +1195,6 @@ final class CollarBLEManager: NSObject {
             }
             return ok ? .saved : .failed
         }
-    }
-
-    private static func reverseGeocode(coordinate: GeoCoordinate) async -> (place: String?, city: String?) {
-        let loc = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
-        guard let request = MKReverseGeocodingRequest(location: loc) else { return (nil, nil) }
-        request.preferredLocale = ChineseFormat.locale
-        guard let items = try? await request.mapItems, let first = items.first else { return (nil, nil) }
-        return (first.name ?? first.address?.shortAddress, first.addressRepresentations?.cityName)
     }
 
     // MARK: - DEBUG Dual-Track Preview Simulator
@@ -1429,7 +1471,7 @@ extension CollarBLEManager: CBPeripheralDelegate {
                 self.lastErrorMessage = "未在设备上找到 DogWalk 项圈 GATT 服务。"
                 return
             }
-            p.discoverCharacteristics([Self.ctrlUUID, Self.statusUUID, Self.dataStreamUUID, Self.gpsDiagnosticUUID, Self.stepsUUID, Self.grantUUID, CBUUID(string: WatchCollarLink.profileUUID)], for: service)
+            p.discoverCharacteristics([Self.ctrlUUID, Self.statusUUID, Self.dataStreamUUID, Self.gpsDiagnosticUUID, Self.stepsUUID, Self.grantUUID, CBUUID(string: WatchCollarLink.profileUUID), CBUUID(string: CollarFinder.uuid)], for: service)
         }
     }
 
@@ -1447,6 +1489,8 @@ extension CollarBLEManager: CBPeripheralDelegate {
             self.supportsProfile = characteristics.contains { $0.uuid.uuidString == WatchCollarLink.profileUUID }
             for char in characteristics {
                 switch char.uuid {
+                case CBUUID(string: CollarFinder.uuid):
+                    self.finderCharacteristic = char
                 case Self.grantUUID:
                     self.grantCharacteristic = char
                 case Self.ctrlUUID:
@@ -1507,6 +1551,14 @@ extension CollarBLEManager: CBPeripheralDelegate {
         let value = error == nil ? characteristic.value : nil
         MainActor.assumeIsolated {
             guard self.connectedPeripheral?.identifier == peripheralID else { return }
+            if uuidString == CollarFinder.uuid {
+                if let value, value.count == 1, let flag = value.first, flag <= 1 {
+                    self.hasFinder = flag == 1
+                } else {
+                    self.finderNote = "无法读取寻主牌状态，请重连项圈。"
+                }
+                return
+            }
             guard let value else {
                 if uuidString == WatchCollarLink.grantUUID {
                     if self.grantReadAttempts >= 3 {
@@ -1523,6 +1575,9 @@ extension CollarBLEManager: CBPeripheralDelegate {
             }
             if uuidString == WatchCollarLink.grantUUID, value.count == 32, self.hasCompletedHandshake {
                 self.watchGrant = value
+                if let finder = self.finderCharacteristic {
+                    self.connectedPeripheral?.readValue(for: finder)
+                }
                 WalkSessionManager.shared.syncDogsCatalogToWatch()
             } else if uuidString.caseInsensitiveCompare(CollarProtocol.statusUUIDString) == .orderedSame {
                 self.handleStatusData(value)
@@ -1540,6 +1595,21 @@ extension CollarBLEManager: CBPeripheralDelegate {
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
+        if characteristic.uuid.uuidString == CollarFinder.uuid {
+            let box = MainQueueCBBox(value: characteristic)
+            let ok = error == nil
+            MainActor.assumeIsolated {
+                guard self.finderCharacteristic === box.value, let enabled = self.finderPending else { return }
+                self.finderPending = nil
+                if ok {
+                    self.hasFinder = enabled
+                    self.finderNote = enabled ? "项圈已保存，唤醒项圈 App 即可查看。" : "已从项圈移除号码。"
+                } else {
+                    self.finderNote = "写入失败，请重连后核对。"
+                }
+            }
+            return
+        }
         guard let errText = error?.localizedDescription else { return }
         let id = peripheral.identifier
         MainActor.assumeIsolated {
