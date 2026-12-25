@@ -51,15 +51,22 @@ public struct SportLease: Codable, Sendable {
         self.running = running
     }
 
-    public func supersedes(_ previous: Self?, now: Date = .now) -> Bool {
-        guard start <= issued, abs(issued.timeIntervalSince(now)) <= 10 else { return false }
+    public func supersedes(_ previous: Self?, now: Date = .now, maxAge: TimeInterval = 10) -> Bool {
+        guard start <= issued else { return false }
+        let isEnded = phoneState?.state == "ended"
         if let state = phoneState {
             guard state.walkID == id, ["recording", "paused", "ended"].contains(state.state ?? "") else { return false }
         }
+        // Allow a delayed "ended" lease delivered via background applicationContext
+        // to terminate a matching active companion session cleanly.
+        if isEnded, let previous, id == previous.id, start == previous.start, issued > previous.issued {
+            return true
+        }
+        guard abs(issued.timeIntervalSince(now)) <= maxAge else { return false }
         guard let previous else { return true }
         guard issued > previous.issued else { return false }
         if id == previous.id {
-            return start == previous.start && (previous.phoneState?.state != "ended" || phoneState?.state == "ended")
+            return start == previous.start && (previous.phoneState?.state != "ended" || isEnded)
         }
         // In ordinary mode the phone sends controls without requesting sensors.
         let active = phoneState.map { $0.state == "recording" || $0.state == "paused" } ?? running
@@ -73,6 +80,8 @@ public struct SportFixBatch: Codable, Sendable {
     public let points: [RoutePoint]
     public var pulse: WatchPulse?
     public var energy: WatchEnergy?
+    public var energyChunks: [WatchEnergy]?
+    public var sessionAverageHeartRate: Double?
     public var needsWorkoutAuthorization: Bool?
 
     public init(id: UUID, family: WatchFamily, points: [RoutePoint]) {
@@ -184,8 +193,13 @@ public struct WalkEnergy: Sendable {
     public init() {}
 
     public mutating func ingest(_ batch: SportFixBatch, lease: SportLease, now: Date = .now) {
-        guard lease.running, batch.id == lease.id, lease.heartMode != nil, lease.heartMode != .localOnly,
-              let sample = batch.energy, sample.start >= lease.issued, sample.through > sample.start,
+        guard lease.running, batch.id == lease.id, lease.heartMode != nil, lease.heartMode != .localOnly else { return }
+        if let chunks = batch.energyChunks, !chunks.isEmpty {
+            ingestChunks(chunks, lease: lease, now: now)
+            return
+        }
+        guard let sample = batch.energy,
+              sample.start >= lease.issued.addingTimeInterval(-2), sample.through > sample.start,
               (-2...30).contains(now.timeIntervalSince(sample.through)),
               sample.kilocalories.isFinite, sample.kilocalories > 0 else { return }
         if let last = segments.last {
@@ -202,6 +216,29 @@ public struct WalkEnergy: Sendable {
         }
         increments.append(sample)
         segments.append(sample)
+    }
+
+    /// Ingest fine-grained, non-overlapping active-energy deltas recorded directly on Watch
+    /// so brief pocket BLE drops never collapse 20 minutes into a single coarse block.
+    public mutating func ingestChunks(_ chunks: [WatchEnergy], lease: SportLease, now: Date = .now) {
+        guard lease.running, lease.heartMode != nil, lease.heartMode != .localOnly else { return }
+        let earliest = lease.issued.addingTimeInterval(-2)
+        for chunk in chunks.sorted(by: { $0.start < $1.start }) {
+            guard chunk.start >= earliest, chunk.through > chunk.start,
+                  chunk.through <= now.addingTimeInterval(2),
+                  chunk.kilocalories.isFinite, chunk.kilocalories > 0 else { continue }
+            if let last = increments.last, chunk.start < last.through { continue }
+            increments.append(chunk)
+            if let lastSeg = segments.last, chunk.start >= lastSeg.through {
+                segments[segments.count - 1] = WatchEnergy(
+                    start: lastSeg.start,
+                    through: chunk.through,
+                    kilocalories: lastSeg.kilocalories + chunk.kilocalories
+                )
+            } else if segments.isEmpty {
+                segments.append(chunk)
+            }
+        }
     }
 
     public static func uncovered(_ increments: [WatchEnergy], existing: [DateInterval],
@@ -257,6 +294,11 @@ public struct WatchLaunchAttempts: Sendable {
     public private(set) var lastReply: Date?
     public init() {}
     public mutating func received(at now: Date = .now) { lastReply = now }
+
+    /// Allow an immediate wake attempt once delivery fails or the Watch unlocks.
+    public mutating func resetCooldownForRecovery() {
+        lastAttempt = nil
+    }
 
     public mutating func shouldWake(for lease: SportLease, reachable: Bool, now: Date = .now) -> Bool {
         guard lease.running, lease.heartMode != nil, lease.heartMode != .localOnly,

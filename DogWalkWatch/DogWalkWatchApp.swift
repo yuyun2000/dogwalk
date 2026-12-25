@@ -29,7 +29,7 @@ struct DogWalkWatchApp: App {
                 .environment(\.locale, ChineseFormat.locale)
                 .environment(manager)
                 .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { manager.collar.retryIfNeeded() }
+                    if phase == .active { manager.handleSceneBecameActive() }
                 }
         }
     }

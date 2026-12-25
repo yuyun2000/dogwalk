@@ -101,6 +101,8 @@ struct WalkDetailView: View {
     @State private var showEditSheet = false
     @State private var showAddPoopSheet = false
     @State private var showDeleteConfirm = false
+    @State private var showClearCollarConfirm = false
+    @State private var collarLooksLeftBehind = false
     @State private var showShareCardSheet = false
     @State private var pickedWalkPhotos: [PhotosPickerItem] = []
     @State private var isLoadingPhotos = false
@@ -124,13 +126,20 @@ struct WalkDetailView: View {
     }
 
     private var hasCollarStats: Bool {
-        walk.hasDogRoute || walk.dogActivity != nil || (walk.dogDistanceMeters ?? 0) > 0
+        walk.hasDogRoute || walk.dogActivity != nil || (walk.dogDistanceMeters ?? 0) > 0 || walk.collarSessionID != nil
+    }
+
+    private var canClearCollarData: Bool {
+        walk.source != .collar && hasCollarStats
     }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 mapCard
+                if canClearCollarData && collarLooksLeftBehind {
+                    leftBehindCollarNotice
+                }
                 metricsGrid
                 if walk.source == .phone || walk.source == .watch { recordingEvidence }
                 if hasCollarStats {
@@ -194,12 +203,24 @@ struct WalkDetailView: View {
             }
             cursor = playback?.runs.max(by: { $0.count < $1.count })?.lowerBound ?? 0
             leashAdjustments = route.adjusted
+            let resolvedActivity = replayActivity ?? walk.dogActivity
+            let resolvedDogDist = resolvedActivity?.fusedDistanceMeters ?? walk.dogDistanceMeters ?? 0
+            collarLooksLeftBehind = walk.source != .collar && hasCollarStats && CollarRoute.looksLeftBehind(
+                dogPoints: walk.dogRoutePoints,
+                activity: resolvedActivity,
+                dogDistanceMeters: resolvedDogDist,
+                owner: ownerPoints,
+                ownerDistance: walk.distanceMeters,
+                durationSeconds: walk.activeSeconds
+            )
             dogSegments = FootprintMap.segments(route.points, speedLimit: 18, gapSeconds: 6).map { $0.map(\.mapDisplayCoordinate) }
             let dogCoords = dogSegments.flatMap { $0 }
             cachedRouteCoords = ownerCoords
             cachedDogRouteCoords = dogCoords
             if ownerCoords.isEmpty && !dogCoords.isEmpty {
                 trackDisplayMode = .dogOnly
+            } else if dogCoords.isEmpty {
+                trackDisplayMode = .ownerOnly
             }
             let combined = ownerCoords + dogCoords
             if combined.count > 1 {
@@ -283,6 +304,14 @@ struct WalkDetailView: View {
         } message: {
             Text("仅删除本 App 内的记录、关联事件与社会化打卡；若此前同步过 Apple 健康，健康 App 里的副本不会被删除。")
         }
+        .confirmationDialog("移除本次项圈数据？", isPresented: $showClearCollarConfirm, titleVisibility: .visible) {
+            Button("移除项圈数据", role: .destructive) {
+                clearCollarDataFromWalk()
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("仅清除本次记录里的狗狗项圈轨迹、步态与项圈里程，完整保留主人轨迹、步数、心率、动态能量、事件与照片。")
+        }
         .confirmationDialog(
             "移除这张沿途照片？",
             isPresented: Binding(
@@ -322,6 +351,53 @@ struct WalkDetailView: View {
             }
             Button("取消", role: .cancel) { eventToDelete = nil }
         }
+    }
+
+    private func clearCollarDataFromWalk() {
+        walk.clearCollarData()
+        _ = PersistenceHelper.save(context, source: "WalkDetailView.clearCollarData")
+        session.afterDataChanged(context: context)
+        cachedDogRouteCoords = []
+        dogSegments = []
+        timeline = nil
+        replayActivity = nil
+        dogLastFix = nil
+        collarTailNotice = nil
+        leashAdjustments = 0
+        collarLooksLeftBehind = false
+        trackDisplayMode = .ownerOnly
+        if cachedRouteCoords.count > 1 {
+            camera = .region(regionFor(coords: cachedRouteCoords))
+        }
+    }
+
+    private var leftBehindCollarNotice: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+                .padding(.top, 2)
+            VStack(alignment: .leading, spacing: 6) {
+                Text("检测到项圈本次可能未带出门")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(palette.primaryText)
+                Text("项圈在本次散步期间几乎全程静止或留在原地，当前狗狗轨迹可能为误绑。移除后将完整保留主人路线、心率、动态能量与沿途事件。")
+                    .font(.caption)
+                    .foregroundStyle(palette.secondaryText)
+                Button(role: .destructive) {
+                    showClearCollarConfirm = true
+                } label: {
+                    Label("移除误绑的项圈数据", systemImage: "trash")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .tint(.orange)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(12)
+        .background(Color.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: palette.cardRadius, style: .continuous).stroke(Color.orange.opacity(0.35), lineWidth: 1))
     }
 
     private func deleteWalkAndRelations() {
@@ -654,6 +730,18 @@ struct WalkDetailView: View {
                     activityBreakdownBar(activity)
                 }
             }
+
+            if canClearCollarData {
+                Divider().overlay(palette.cardBorder)
+                Button(role: .destructive) {
+                    showClearCollarConfirm = true
+                } label: {
+                    Label("移除本次项圈数据（保留主人散步）", systemImage: "trash")
+                        .font(.caption.weight(.medium))
+                        .frame(maxWidth: .infinity, alignment: .center)
+                }
+                .padding(.top, 2)
+            }
         }
         .warmCard(palette, padding: 14)
     }
@@ -779,7 +867,11 @@ struct WalkDetailView: View {
                           systemImage: "applewatch")
                 }
                 if let result = healthResult, result.kilocalories != nil && !result.workoutEnergy {
-                    Text("动态能量为同期 Apple Watch 样本之和，可能仅覆盖部分时段。原训练未改动。")
+                    if let savedKcal = result.workoutKilocalories, savedKcal > 0 {
+                        Text("Apple 健身原训练仅关联 \(Int(savedKcal.rounded())) 千卡，当前按 Apple 健康同期手表完整动态能量显示（旧训练不可改写）。")
+                    } else {
+                        Text("动态能量为同期 Apple Watch 完整样本（Apple 健身旧训练未关联千卡，原训练不可改写）。")
+                    }
                 }
                 if link.energyIncomplete == true, healthResult?.workoutEnergy == true {
                     Text("训练中只关联了部分时段的动态能量。")
@@ -1086,6 +1178,11 @@ struct WalkEditSheet: View {
     @State private var selectedDogIDs: Set<UUID> = []
     @State private var selectedWalkerID: UUID?
     @State private var selectedTripID: UUID?
+    @State private var showClearCollarConfirm = false
+
+    private var canClearCollar: Bool {
+        walk.source != .collar && (walk.hasDogRoute || walk.dogActivity != nil || (walk.dogDistanceMeters ?? 0) > 0 || walk.collarSessionID != nil)
+    }
 
     var body: some View {
         NavigationStack {
@@ -1142,9 +1239,33 @@ struct WalkEditSheet: View {
                     TextField("补充备注", text: $note, axis: .vertical)
                         .lineLimit(2...5)
                 }
+                if canClearCollar {
+                    Section {
+                        Button(role: .destructive) {
+                            showClearCollarConfirm = true
+                        } label: {
+                            Label("移除本次项圈数据", systemImage: "trash")
+                        }
+                    } header: {
+                        Text("项圈数据")
+                    } footer: {
+                        Text("若出发时误连项圈但未带出门，可仅清除本次狗狗项圈轨迹与步态统计，完整保留主人路线、心率与动态能量。")
+                    }
+                }
             }
             .navigationTitle("编辑记录")
             .navigationBarTitleDisplayMode(.inline)
+            .confirmationDialog("移除本次项圈数据？", isPresented: $showClearCollarConfirm, titleVisibility: .visible) {
+                Button("移除项圈数据", role: .destructive) {
+                    walk.clearCollarData()
+                    _ = PersistenceHelper.save(context, source: "WalkEditSheet.clearCollarData")
+                    session.afterDataChanged(context: context)
+                    dismiss()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("仅清除本次记录里的狗狗项圈轨迹、步态与项圈里程，完整保留主人轨迹、步数、心率、动态能量、事件与照片。")
+            }
             .onAppear {
                 placeName = walk.displayPlace ?? ""
                 cityName = walk.cityName ?? ""

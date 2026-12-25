@@ -40,17 +40,36 @@ final class HealthKitManager {
         ]
     }
 
-    func wakeWatchForSport(mode: HealthKitWorkoutWriteMode) async -> Bool {
+    enum WatchWakeOutcome: Equatable, Sendable {
+        case launched
+        case unavailable
+        case locked
+        case failed
+    }
+
+    func wakeWatch(mode: HealthKitWorkoutWriteMode) async -> WatchWakeOutcome {
         guard mode != .localOnly, isAvailable,
-              store.authorizationStatus(for: .workoutType()) == .sharingAuthorized else { return false }
+              store.authorizationStatus(for: .workoutType()) == .sharingAuthorized else { return .unavailable }
         let configuration = HKWorkoutConfiguration()
         configuration.activityType = mode == .outdoorWalking ? .walking : .other
         configuration.locationType = .outdoor
         // A failed launch leaves the ongoing phone recording untouched.
         do {
             try await store.startWatchApp(toHandle: configuration)
-            return true
-        } catch { return false }
+            return .launched
+        } catch {
+            let nsError = error as NSError
+            let desc = nsError.localizedDescription.lowercased()
+            if nsError.domain == HKErrorDomain && nsError.code == HKError.Code.errorDatabaseInaccessible.rawValue
+                || desc.contains("locked") || desc.contains("passcode") {
+                return .locked
+            }
+            return .failed
+        }
+    }
+
+    func wakeWatchForSport(mode: HealthKitWorkoutWriteMode) async -> Bool {
+        await wakeWatch(mode: mode) == .launched
     }
 
     var needsEnergyUpgrade: Bool {
@@ -175,16 +194,90 @@ final class HealthKitManager {
         }
     }
 
+    private func activeIntervals(in window: WalkHealthWindow) -> [DateInterval] {
+        guard window.start < window.end else { return [] }
+        let sortedPauses = window.pauses
+            .filter { $0.duration > 0 && $0.end > window.start && $0.start < window.end }
+            .sorted { $0.start < $1.start }
+        var intervals: [DateInterval] = []
+        var cursor = window.start
+        for pause in sortedPauses {
+            let pStart = max(window.start, pause.start)
+            let pEnd = min(window.end, pause.end)
+            if pStart > cursor {
+                intervals.append(DateInterval(start: cursor, end: pStart))
+            }
+            cursor = max(cursor, pEnd)
+        }
+        if cursor < window.end {
+            intervals.append(DateInterval(start: cursor, end: window.end))
+        }
+        return intervals
+    }
+
+    private func activeIntervalsPredicate(for window: WalkHealthWindow) -> NSPredicate? {
+        let intervals = activeIntervals(in: window)
+        guard !intervals.isEmpty else { return nil }
+        let preds = intervals.map {
+            HKQuery.predicateForSamples(withStart: $0.start, end: $0.end, options: [])
+        }
+        return preds.count == 1 ? preds[0] : NSCompoundPredicate(orPredicateWithSubpredicates: preds)
+    }
+
+    /// HealthKit native discrete average heart rate over active (non-paused) intervals,
+    /// matching Apple Fitness's calculation.
+    private func statisticsAverageHeartRate(in window: WalkHealthWindow) async throws -> Double? {
+        guard let pred = activeIntervalsPredicate(for: window) else { return nil }
+        let type = HKQuantityType(.heartRate)
+        let desc = HKStatisticsQueryDescriptor(
+            predicate: .quantitySample(type: type, predicate: pred),
+            options: .discreteAverage
+        )
+        let stats = try await desc.result(for: store)
+        guard let bpm = stats?.averageQuantity()?.doubleValue(for: HKUnit.count().unitDivided(by: .minute())),
+              (20...300).contains(bpm) else { return nil }
+        return bpm
+    }
+
+    /// HealthKit native deduplicated cumulative sum (respecting Watch source priority and
+    /// exact boundary clipping) over active non-paused intervals.
+    private func statisticsWatchSum(_ type: HKQuantityType, unit: HKUnit, in window: WalkHealthWindow) async throws -> Double? {
+        let rows = try await watchSamples(type, in: window, includeBoundaryOverlap: true)
+        guard !rows.isEmpty, let timePred = activeIntervalsPredicate(for: window) else { return nil }
+        let watchSources = Set(rows.map(\.sourceRevision.source))
+        let sourcePred = HKQuery.predicateForObjects(from: watchSources)
+        let combined = NSCompoundPredicate(andPredicateWithSubpredicates: [timePred, sourcePred])
+        let desc = HKStatisticsQueryDescriptor(
+            predicate: .quantitySample(type: type, predicate: combined),
+            options: .cumulativeSum
+        )
+        let stats = try await desc.result(for: store)
+        guard let total = stats?.sumQuantity()?.doubleValue(for: unit), total.isFinite, total > 0 else { return nil }
+        return total
+    }
+
     // Only sensor samples from the requested window. HealthKit may withhold
     // sourceRevision.productType even when the sample's device is a Watch.
-    private func watchSamples(_ type: HKQuantityType, in window: WalkHealthWindow) async throws -> [HKQuantitySample] {
-        let predicate = HKQuery.predicateForSamples(withStart: window.start, end: window.end,
-                                                     options: [.strictStartDate, .strictEndDate])
+    private func watchSamples(_ type: HKQuantityType, in window: WalkHealthWindow,
+                              includeBoundaryOverlap: Bool = false) async throws -> [HKQuantitySample] {
+        let predicate = HKQuery.predicateForSamples(
+            withStart: window.start,
+            end: window.end,
+            options: includeBoundaryOverlap ? [] : [.strictStartDate, .strictEndDate]
+        )
         let query = HKSampleQueryDescriptor(predicates: [.quantitySample(type: type, predicate: predicate)],
                                             sortDescriptors: [])
         return try await query.result(for: store).sorted { $0.startDate < $1.startDate }.filter { row in
-            WalkHealthWindow.isWatch(product: row.sourceRevision.productType, model: row.device?.model) &&
-            window.includes(row.startDate, row.endDate, manual: row.metadata?[HKMetadataKeyWasUserEntered] as? Bool == true)
+            let manual = row.metadata?[HKMetadataKeyWasUserEntered] as? Bool == true
+            guard !manual, WalkHealthWindow.isWatch(product: row.sourceRevision.productType, model: row.device?.model) else {
+                return false
+            }
+            if includeBoundaryOverlap {
+                let clampedStart = max(window.start, row.startDate)
+                let clampedEnd = min(window.end, row.endDate)
+                return clampedEnd > clampedStart && window.includes(clampedStart, clampedEnd, manual: false)
+            }
+            return window.includes(row.startDate, row.endDate, manual: false)
         }
     }
 
@@ -200,15 +293,33 @@ final class HealthKitManager {
         return selected
     }
 
+    private func clampLiveEnergyToWindow(_ live: [WatchEnergy], window: WalkHealthWindow) -> [WatchEnergy] {
+        live.compactMap { seg in
+            // Tolerate up to 2s Watch↔iPhone clock skew at outer walk boundaries without crossing pauses.
+            let startDiff = window.start.timeIntervalSince(seg.start)
+            let endDiff = seg.through.timeIntervalSince(window.end)
+            guard startDiff <= 2, endDiff <= 2 else { return nil }
+            let clampedStart = max(window.start, seg.start)
+            let clampedEnd = min(window.end, seg.through)
+            guard clampedEnd > clampedStart, window.includes(clampedStart, clampedEnd) else { return nil }
+            return WatchEnergy(start: clampedStart, through: clampedEnd, kilocalories: seg.kilocalories)
+        }
+    }
+
     private func addActiveEnergy(to builder: HKWorkoutBuilder, window: WalkHealthWindow,
                                  live: [WatchEnergy]) async -> Bool {
         let type = HKQuantityType(.activeEnergyBurned)
         guard store.authorizationStatus(for: type) == .sharingAuthorized else { return false }
         do {
+            // If Watch was unreachable during the walk, allow brief time for HealthKit sync.
+            if live.isEmpty {
+                try? await Task.sleep(for: .milliseconds(1500))
+            }
             // Attach existing samples by identity. Never rewrite the same period
             // as a second set of calories. The helper builder itself is discarded.
             var samples = try await cumulativeSamples(HKQuantityType(.activeEnergyBurned), unit: .kilocalorie(), in: window)
-            let coverage = WalkEnergy.uncovered(live, existing: samples.map {
+            let normalizedLive = clampLiveEnergyToWindow(live, window: window)
+            let coverage = WalkEnergy.uncovered(normalizedLive, existing: samples.map {
                 DateInterval(start: $0.startDate, end: $0.endDate)
             }, window: window)
             for segment in coverage.additions {
@@ -229,6 +340,7 @@ final class HealthKitManager {
     struct LocalReadout {
         var status: String
         var kilocalories: Double?
+        var workoutKilocalories: Double?
         var workoutEnergy = false
         var watchDistance: Double?
     }
@@ -267,32 +379,58 @@ final class HealthKitManager {
         var average = workout.flatMap(averageHeartRate(for:)).flatMap { (20...300).contains($0) ? $0 : nil }
         let fromWorkout = average != nil
         var count: Int?
-        if average == nil && (link.averageHeartRate == nil || link.healthSampleCount != nil) {
+        if average == nil {
             if canMatchTime {
                 do {
-                    var values = [Date: Double]()
-                    for sample in try await watchSamples(HKQuantityType(.heartRate), in: window) {
-                        let bpm = sample.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
-                        if (20...300).contains(bpm) { values[sample.startDate] = bpm }
-                    }
-                    if !values.isEmpty {
-                        count = values.count
-                        average = values.values.reduce(0, +) / Double(values.count)
+                    let hrSamples = try await watchSamples(HKQuantityType(.heartRate), in: window, includeBoundaryOverlap: true)
+                    if !hrSamples.isEmpty {
+                        count = Set(hrSamples.map(\.startDate)).count
+                        if let statsAvg = try await statisticsAverageHeartRate(in: window) {
+                            average = statsAvg
+                        } else {
+                            var values = [Date: Double]()
+                            for sample in hrSamples {
+                                let bpm = sample.quantity.doubleValue(for: HKUnit.count().unitDivided(by: .minute()))
+                                if (20...300).contains(bpm) { values[sample.startDate] = bpm }
+                            }
+                            if !values.isEmpty {
+                                count = values.count
+                                average = values.values.reduce(0, +) / Double(values.count)
+                            }
+                        }
                     }
                 } catch { result.status = "queryFailed" }
             } else if canSearch { result.status = "pauses" }
         }
-        if let kcal = workout?.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?
-            .doubleValue(for: .kilocalorie()), kcal.isFinite, kcal > 0 {
-            result.kilocalories = kcal
-            result.workoutEnergy = true
-        } else if canMatchTime, let samples = try? await cumulativeSamples(HKQuantityType(.activeEnergyBurned), unit: .kilocalorie(), in: window), !samples.isEmpty {
-            result.kilocalories = samples.reduce(0) { $0 + $1.quantity.doubleValue(for: .kilocalorie()) }
+        let workoutKcal: Double? = {
+            guard let kcal = workout?.statistics(for: HKQuantityType(.activeEnergyBurned))?.sumQuantity()?
+                .doubleValue(for: .kilocalorie()), kcal.isFinite, kcal > 0 else { return nil }
+            return kcal
+        }()
+        result.workoutKilocalories = workoutKcal
+        let windowKcal: Double? = canMatchTime
+            ? (try? await statisticsWatchSum(HKQuantityType(.activeEnergyBurned), unit: .kilocalorie(), in: window))
+            : nil
+        if let workoutKcal {
+            // If an older workout only captured a small fraction of Watch active energy
+            // (e.g. Watch synced late after walk end), show the full Watch energy while
+            // letting the UI explain what the saved Fitness workout recorded.
+            if let windowKcal, windowKcal > workoutKcal * 1.35 + 5 {
+                result.kilocalories = windowKcal
+                result.workoutEnergy = false
+            } else {
+                result.kilocalories = workoutKcal
+                result.workoutEnergy = true
+            }
+        } else if let windowKcal {
+            result.kilocalories = windowKcal
+            result.workoutEnergy = false
         }
 
-        if canMatchTime, let rows = try? await cumulativeSamples(HKQuantityType(.distanceWalkingRunning),
-                                                                 unit: .meter(), in: window), !rows.isEmpty {
-            result.watchDistance = rows.reduce(0) { $0 + $1.quantity.doubleValue(for: .meter()) }
+        if canMatchTime, let watchDist = try? await statisticsWatchSum(
+            HKQuantityType(.distanceWalkingRunning), unit: .meter(), in: window
+        ) {
+            result.watchDistance = watchDist
         }
 
         guard !Task.isCancelled, walk.modelContext != nil, link.modelContext != nil,
@@ -300,10 +438,14 @@ final class HealthKitManager {
               !walk.isDeleted, !link.isDeleted, walk.source == source,
               walk.id == id, walk.startDate == start, walk.endDate == end, link.walkID == id,
               AppSettingsStore.shared.hkWriteMode != .localOnly else { return .init(status: "changed") }
-        // A later sync can supply the workout statistic or more samples than
-        // the first lookup. Never overwrite a live stream with a time match.
-        let upgrade = link.averageHeartRate == nil || (link.healthSampleCount != nil &&
-            (fromWorkout || (count ?? 0) > (link.healthSampleCount ?? 0)))
+        // Upgrade from a sparse live WC stream (or earlier partial sync) once HealthKit
+        // has the authoritative workout/Watch heart-rate statistics.
+        let healthBetterThanLive = link.pulseFromWorkout != true && (
+            fromWorkout ||
+            (link.healthSampleCount == nil && (count ?? 0) > 0) ||
+            (count ?? 0) > (link.healthSampleCount ?? 0)
+        )
+        let upgrade = link.averageHeartRate == nil || healthBetterThanLive
         let repairID = originalWorkoutID == nil && workout != nil
         if link.averageHeartRate != nil { result.status = "existing" }
         guard repairID || (upgrade && average != nil) else { return result }

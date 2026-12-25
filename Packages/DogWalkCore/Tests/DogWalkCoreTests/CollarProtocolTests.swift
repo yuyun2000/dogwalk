@@ -701,4 +701,126 @@ extension CollarProtocolTests {
         let interrupted = clean + [location(29, 10), location(31, 16)]
         #expect(FootprintMap.segments(interrupted, speedLimit: 18, gapSeconds: 6).count == 2)
     }
+
+    @Test("项圈留在家中时，伸缩绳修正不会把家中定位拉到主人河边路线")
+    func leashDoesNotTeleportLeftBehindCollar() {
+        // Owner walks 0m -> 300m -> 0m over 60 seconds (5m per step).
+        let owner = (0...60).map { t -> RoutePoint in
+            let progress = t <= 30 ? Double(t) : Double(60 - t)
+            return location(Double(t), progress * 10.0)
+        }
+        // Collar stays stationary at home (0m..4m jitter) the whole time.
+        let homeCollar = (0...60).map { t in
+            location(Double(t), Double(t % 3), accuracy: 8)
+        }
+        let result = CollarRoute.constrained(homeCollar, owner: owner, leash: 3)
+        #expect(result.adjusted == 0)
+        #expect(result.points == homeCollar)
+
+        // Single huge 120m GPS glitch during an otherwise normal leashed walk must not be pulled either.
+        let walkOwner = [location(0, 0), location(2, 2), location(4, 4), location(6, 6)]
+        let glitchDog = [location(0, 1), location(2, 12, accuracy: 8), location(4, 150, accuracy: 8), location(6, 7)]
+        let glitchResult = CollarRoute.constrained(glitchDog, owner: walkOwner, leash: 3)
+        #expect(glitchResult.adjusted == 1)
+        #expect(glitchResult.points[2] == glitchDog[2])
+    }
+
+    @Test("项圈未带出门检测：在家静止含室内定位/无定位均拦截，正常随行与推车不误杀")
+    func leftBehindAndStationaryDetection() {
+        let startTs: UInt32 = 1_765_900_800
+        let ownerStart = Date(timeIntervalSince1970: Double(startTs))
+
+        // Owner walks 600m out-and-back over 10 minutes (every 10s).
+        let ownerRoute = (0...60).map { step -> RoutePoint in
+            let dist = step <= 30 ? Double(step) * 10.0 : Double(60 - step) * 10.0
+            return location(Double(step * 10), dist, accuracy: 6)
+        }
+
+        // Case 1: Collar left at home with indoor GPS fixes (pinned near 0m) + 99% rest.
+        let homeGPSPoints = (1...60).map { step -> CollarTrackPoint in
+            let latE7 = Int32(((22.0 + Double(step % 3) / 111195.0) * 10_000_000.0).rounded())
+            return CollarTrackPoint(
+                dtSec: UInt16(step * 10), latE7: latE7, lonE7: 1_140_000_000,
+                speedCmps: 0, hdopX10: 16, activityState: step == 12 ? .trot : .rest,
+                stepDelta: step == 12 ? 3 : 0, flags: 1
+            )
+        }
+        let homeGPSPayload = CollarSessionPayload(
+            sessionId: 101, startUnixTs: startTs, durationSec: 600, fusedDistanceMeters: 5,
+            restSec: 590, walkSec: 5, trotSec: 5, sprintSec: 0, sprintCount: 0, maxSpeedCmps: 0,
+            points: homeGPSPoints
+        )
+        #expect(CollarRoute.isLeftBehind(payload: homeGPSPayload, owner: ownerRoute, ownerStart: ownerStart, ownerDistance: 600))
+        #expect(CollarRoute.isStationaryStandalone(payload: homeGPSPayload))
+
+        // Case 2: Collar left at home indoors with ZERO GPS fixes and 99% rest.
+        let homeNoGPSPayload = CollarSessionPayload(
+            sessionId: 102, startUnixTs: startTs, durationSec: 1560, fusedDistanceMeters: 4,
+            restSec: 1548, walkSec: 10, trotSec: 2, sprintSec: 0, sprintCount: 0, maxSpeedCmps: 0,
+            points: []
+        )
+        #expect(CollarRoute.isLeftBehind(payload: homeNoGPSPayload, owner: ownerRoute, ownerStart: ownerStart, ownerDistance: 665))
+        #expect(CollarRoute.isStationaryStandalone(payload: homeNoGPSPayload))
+
+        // Case 3: Collar left at home, someone shakes/handles it at home (20% active) -> still caught by GPS separation!
+        let handledAtHomePayload = CollarSessionPayload(
+            sessionId: 103, startUnixTs: startTs, durationSec: 600, fusedDistanceMeters: 60,
+            restSec: 480, walkSec: 100, trotSec: 20, sprintSec: 0, sprintCount: 0, maxSpeedCmps: 0,
+            points: homeGPSPoints
+        )
+        #expect(CollarRoute.isLeftBehind(payload: handledAtHomePayload, owner: ownerRoute, ownerStart: ownerStart, ownerDistance: 600))
+
+        // Case 4: Dog carried in stroller/backpack alongside owner (low gait, BUT GPS travels with owner) -> NOT left behind!
+        let strollerPoints = (1...60).map { step -> CollarTrackPoint in
+            let dist = step <= 30 ? Double(step) * 10.0 : Double(60 - step) * 10.0
+            let latE7 = Int32(((22.0 + (dist + 1.5) / 111195.0) * 10_000_000.0).rounded())
+            return CollarTrackPoint(
+                dtSec: UInt16(step * 10), latE7: latE7, lonE7: 1_140_000_000,
+                speedCmps: 100, hdopX10: 12, activityState: .rest, stepDelta: 0, flags: 1
+            )
+        }
+        let strollerPayload = CollarSessionPayload(
+            sessionId: 104, startUnixTs: startTs, durationSec: 600, fusedDistanceMeters: 10,
+            restSec: 590, walkSec: 10, trotSec: 0, sprintSec: 0, sprintCount: 0, maxSpeedCmps: 100,
+            points: strollerPoints
+        )
+        #expect(!CollarRoute.isLeftBehind(payload: strollerPayload, owner: ownerRoute, ownerStart: ownerStart, ownerDistance: 600))
+        #expect(!CollarRoute.isStationaryStandalone(payload: strollerPayload))
+
+        // Case 5: Real walk with IMU-only (no GPS) -> NOT left behind!
+        let imuWalkPayload = CollarSessionPayload(
+            sessionId: 105, startUnixTs: startTs, durationSec: 600, fusedDistanceMeters: 720,
+            restSec: 100, walkSec: 400, trotSec: 100, sprintSec: 0, sprintCount: 0, maxSpeedCmps: 250,
+            points: []
+        )
+        #expect(!CollarRoute.isLeftBehind(payload: imuWalkPayload, owner: ownerRoute, ownerStart: ownerStart, ownerDistance: 600))
+        #expect(!CollarRoute.isStationaryStandalone(payload: imuWalkPayload))
+
+        // Case 6: Legacy saved record whose home points were ALREADY leash-projected onto the owner route -> looksLeftBehind catches it!
+        var legacyMetrics = DogCollarActivityMetrics(
+            fusedDistanceMeters: 8, restSeconds: 1550, walkSeconds: 10, trotSeconds: 2,
+            sprintSeconds: 0, sprintCount: 0, maxSpeedMPS: 0
+        )
+        legacyMetrics.leashMeters = 3
+        legacyMetrics.leashCorrections = 55
+        let projectedDogRoute = ownerRoute.map { p in
+            location(p.timestampOffsetSeconds, (p.latitude - 22.0) * 111195.0 - 3.0, accuracy: 8)
+        }
+        #expect(CollarRoute.looksLeftBehind(
+            dogPoints: projectedDogRoute, activity: legacyMetrics, dogDistanceMeters: 8,
+            owner: ownerRoute, ownerDistance: 665, durationSeconds: 1567
+        ))
+
+        // Case 7: Real saved leashed walk (active dog with leash corrections) -> looksLeftBehind is false!
+        var realLeashedMetrics = DogCollarActivityMetrics(
+            fusedDistanceMeters: 780, restSeconds: 120, walkSeconds: 900, trotSeconds: 450,
+            sprintSeconds: 90, sprintCount: 3, maxSpeedMPS: 4.5
+        )
+        realLeashedMetrics.leashMeters = 3
+        realLeashedMetrics.leashCorrections = 40
+        #expect(!CollarRoute.looksLeftBehind(
+            dogPoints: projectedDogRoute, activity: realLeashedMetrics, dogDistanceMeters: 780,
+            owner: ownerRoute, ownerDistance: 665, durationSeconds: 1567
+        ))
+    }
 }

@@ -203,8 +203,11 @@ final class WatchWorkoutManager: NSObject {
 
     // Phone assistance has no local walk, saved workout or transfer file.
     private(set) var assistingPhone = false
+    private(set) var awaitingPhoneLease = false
     private var lastLease: SportLease?
     private var remoteTimer: Task<Void, Never>?
+    private var launchLeaseTimeout: Task<Void, Never>?
+    private var alertedAssistWalkID: UUID?
     private var pendingAction: UUID?
     var showingWalk: Bool { isRecording || assistingPhone }
     var legacyAssistance: Bool { assistingPhone && lastLease?.phoneState == nil }
@@ -212,7 +215,7 @@ final class WatchWorkoutManager: NSObject {
 
     private func sendAction(_ command: MirrorWalkLivePayload.Command, event: WalkEventDTO? = nil) {
         guard let lease = lastLease, lease.phoneState != nil, WCSession.default.isReachable,
-              abs(lease.issued.timeIntervalSinceNow) < 16 else {
+              abs(lease.issued.timeIntervalSinceNow) < 25 else {
             showToast("未连上手机，操作未发送")
             return
         }
@@ -245,15 +248,96 @@ final class WatchWorkoutManager: NSObject {
     private var assistBuilder: HKLiveWorkoutBuilder?
     private var assistPulse: WatchPulse?
     private var assistEnergy: WatchEnergy?
+    private var assistEnergyChunks: [WatchEnergy] = []
+    private var lastAssistEnergyEnd: Date?
+    private var lastAssistEnergyTotal: Double = 0
+    private var lastProactiveBatchSent = Date.distantPast
     private var permissionRequestID: UUID?
     private var assistSession: HKWorkoutSession?
     private var declinedID: UUID?
     private static let assistMarker = "watch.sportAssistStarted"
 
     func handlePhoneLaunch(_ config: HKWorkoutConfiguration) {
-        guard !isRecording, !isStarting, !isEnding, !recovering, !assistingPhone else { return }
+        guard !isRecording, !isStarting, !isEnding, !recovering else { return }
         launchConfig = config
         launchDate = .now
+
+        // Critical watchOS behavior: when woken in background by HKHealthStore.startWatchApp
+        // (e.g. wrist-down / screen-off), we MUST start an HKWorkoutSession immediately so
+        // watchOS keeps the app active instead of suspending it before WCSession becomes reachable.
+        if !assistingPhone {
+            awaitingPhoneLease = true
+            startAssistWorkoutSessionIfNeeded(config: config)
+            scheduleLaunchLeaseTimeout()
+        } else if !isPaused {
+            startAssistWorkoutSessionIfNeeded(config: config)
+        }
+
+        // Check if iPhone already published a fresh lease into applicationContext so we can
+        // enter companion UI immediately even before WCSession.isReachable turns true.
+        if WCSession.isSupported(), WCSession.default.activationState == .activated,
+           let data = WCSession.default.receivedApplicationContext["activePhoneLease"] as? Data,
+           let lease = try? JSONDecoder().decode(SportLease.self, from: data) {
+            handleLease(lease, fromBackgroundContext: true)
+        }
+        requestLeaseIfLaunched()
+    }
+
+    func cancelAwaitingPhoneLease() {
+        guard awaitingPhoneLease, !assistingPhone else { return }
+        awaitingPhoneLease = false
+        launchLeaseTimeout?.cancel()
+        launchLeaseTimeout = nil
+        launchConfig = nil
+        launchDate = nil
+        stopAssistSensors()
+    }
+
+    private func scheduleLaunchLeaseTimeout() {
+        launchLeaseTimeout?.cancel()
+        launchLeaseTimeout = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(25))
+            guard !Task.isCancelled, let self, self.awaitingPhoneLease, !self.assistingPhone else { return }
+            self.cancelAwaitingPhoneLease()
+        }
+    }
+
+    private func startAssistWorkoutSessionIfNeeded(config: HKWorkoutConfiguration) {
+        guard assistSession == nil, workoutWriteMode != .localOnly,
+              HKHealthStore.isHealthDataAvailable(),
+              healthStore.authorizationStatus(for: .workoutType()) == .sharingAuthorized,
+              let workout = try? HKWorkoutSession(healthStore: healthStore, configuration: config) else { return }
+        let now = Date()
+        let collector = workout.associatedWorkoutBuilder()
+        let source = HKLiveWorkoutDataSource(healthStore: healthStore, workoutConfiguration: config)
+        source.enableCollection(for: HKQuantityType(.heartRate), predicate: nil)
+        source.enableCollection(for: HKQuantityType(.activeEnergyBurned), predicate: nil)
+        collector.dataSource = source
+        collector.delegate = self
+        assistBuilder = collector
+        UserDefaults.standard.set(now, forKey: Self.assistMarker)
+        assistSession = workout
+        workout.delegate = self
+        workout.startActivity(with: now)
+        Task { [weak self] in
+            guard self?.assistBuilder === collector else { return }
+            do { try await collector.beginCollection(at: now) }
+            catch {
+                guard self?.assistBuilder === collector else { return }
+                self?.stopAssistSensors()
+                self?.showToast("未能采集健康数据，请检查手表授权")
+            }
+        }
+    }
+
+    func handleSceneBecameActive() {
+        collar.retryIfNeeded()
+        guard !isRecording, !isStarting, !isEnding, !recovering else { return }
+        if !assistingPhone, WCSession.isSupported(), WCSession.default.activationState == .activated,
+           let data = WCSession.default.receivedApplicationContext["activePhoneLease"] as? Data,
+           let lease = try? JSONDecoder().decode(SportLease.self, from: data) {
+            handleLease(lease, fromBackgroundContext: true)
+        }
         requestLeaseIfLaunched()
     }
 
@@ -265,6 +349,7 @@ final class WatchWorkoutManager: NSObject {
 
     func declinePhoneAssistance() {
         declinedID = lastLease?.id
+        cancelAwaitingPhoneLease()
         stopPhoneAssistance()
     }
 
@@ -276,17 +361,29 @@ final class WatchWorkoutManager: NSObject {
         locationManager.distanceFilter = 4
         assistPulse = nil
         assistEnergy = nil
+        assistEnergyChunks = []
+        lastAssistEnergyEnd = nil
+        lastAssistEnergyTotal = 0
         heartRateBPM = 0
-        assistBuilder?.delegate = nil
-        assistBuilder?.discardWorkout()
+        let oldBuilder = assistBuilder
         assistBuilder = nil
-        assistSession?.end()
+        oldBuilder?.delegate = nil
+        oldBuilder?.discardWorkout()
+        let oldSession = assistSession
         assistSession = nil
+        oldSession?.delegate = nil
+        oldSession?.end()
         UserDefaults.standard.removeObject(forKey: Self.assistMarker)
     }
 
     private func stopPhoneAssistance() {
-        guard assistingPhone else { return }
+        awaitingPhoneLease = false
+        launchLeaseTimeout?.cancel()
+        launchLeaseTimeout = nil
+        guard assistingPhone else {
+            stopAssistSensors()
+            return
+        }
         assistingPhone = false
         pendingAction = nil
         assistExpiry?.cancel()
@@ -304,26 +401,34 @@ final class WatchWorkoutManager: NSObject {
         statusToast = nil
     }
 
-    private func handleLease(_ lease: SportLease) {
-        guard lease.supersedes(lastLease), !isRecording, !isStarting, !isEnding, !recovering,
+    private func handleLease(_ lease: SportLease, fromBackgroundContext: Bool = false) {
+        let maxAge: TimeInterval = fromBackgroundContext ? 35 : 10
+        guard lease.supersedes(lastLease, maxAge: maxAge), !isRecording, !isStarting, !isEnding, !recovering,
               pendingFinish == nil, !FileManager.default.fileExists(atPath: checkpointURL.path) else { return }
-        if lastLease?.id != lease.id { stopPhoneAssistance() }
-        lastLease = lease
-        // Older iPhones send only the sensor lease. Preserve their GPS helper
-        // without enabling remote commands that they cannot acknowledge.
         let legacy = MirrorWalkLivePayload(kind: .watchState, walkID: lease.id,
                                           state: lease.running ? "recording" : "ended")
         let state = lease.phoneState ?? legacy
-        guard state.walkID == lease.id,
-              state.state == "recording" || state.state == "paused", lease.id != declinedID else {
-            let wasActive = assistingPhone
-            stopPhoneAssistance()
-            if wasActive && lease.phoneState?.state == "ended" { showToast("本次遛狗已结束") }
+        let isActiveState = state.walkID == lease.id && (state.state == "recording" || state.state == "paused")
+        // Ignore an ended context lease if we aren't actively linked to that walk.
+        if !isActiveState {
+            if lastLease?.id == lease.id || awaitingPhoneLease {
+                let wasActive = assistingPhone
+                lastLease = lease
+                stopPhoneAssistance()
+                if wasActive && lease.phoneState?.state == "ended" { showToast("本次遛狗已结束") }
+            }
             return
         }
+        if lease.id == declinedID { return }
+        if assistingPhone && lastLease?.id != lease.id { stopPhoneAssistance() }
+        lastLease = lease
+        awaitingPhoneLease = false
+        launchLeaseTimeout?.cancel()
+        launchLeaseTimeout = nil
         assistingPhone = true
         isPaused = state.state == "paused"
-        elapsedSeconds = state.elapsedSeconds ?? 0
+        let elapsedDrift = max(0, Int(-lease.issued.timeIntervalSinceNow))
+        elapsedSeconds = (state.elapsedSeconds ?? 0) + (isPaused ? 0 : elapsedDrift)
         distanceMeters = state.distanceMeters ?? 0
         stepCount = state.stepCount
         estimatedDistance = state.estimatedDistance == true
@@ -332,6 +437,10 @@ final class WatchWorkoutManager: NSObject {
         if let dog = state.dogID {
             activeDog = WatchDogSummary(id: dog, name: state.dogName ?? "狗狗",
                                         puppyCapMinutes: state.puppyCapMinutes ?? 0, dailyGoalMinutes: 60)
+        }
+        if alertedAssistWalkID != lease.id {
+            alertedAssistWalkID = lease.id
+            WKInterfaceDevice.current().play(.start)
         }
         if let ack = lease.acknowledgement, pendingAction == ack {
             pendingAction = nil
@@ -349,28 +458,27 @@ final class WatchWorkoutManager: NSObject {
         }
         assistExpiry?.cancel()
         assistExpiry = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(20))
+            try? await Task.sleep(for: .seconds(30))
             guard !Task.isCancelled else { return }
             self?.stopPhoneAssistance()
             self?.showToast("联动中断，请核对手机")
         }
-        guard lease.running, !isPaused else {
+        guard !isPaused else {
             if assistSince != nil || assistSession != nil { stopAssistSensors() }
             return
         }
-        // A reachable foreground Watch receives a lease without a launch callback.
-        // GPS and heart-rate permissions are independent. Never save a second workout.
+        // A reachable foreground Watch or background-woken Watch starts an unsaved
+        // auxiliary HKWorkoutSession to stay active (and foreground on wrist raise).
+        // Watch GPS is only enabled when sport mode requests companion GPS (lease.running).
         let config = HKWorkoutConfiguration()
         config.activityType = lease.heartMode == .outdoorWalking ? .walking : .other
         config.locationType = .outdoor
-        let launched = launchDate.map { abs($0.timeIntervalSinceNow) < 12 } == true
-        let requested = lease.heartMode.map { $0 != .localOnly } ?? launched
-        // The helper may be the very first time the user opens this app.
-        // Ask once for this walk, then wait for a fresh lease before sampling.
-        if requested, workoutWriteMode != .localOnly, permissionRequestID != lease.id,
+        let launched = launchDate.map { abs($0.timeIntervalSinceNow) < 25 } == true
+        let requestedWorkout = lease.heartMode.map { $0 != .localOnly } ?? launched
+        if requestedWorkout, workoutWriteMode != .localOnly, permissionRequestID != lease.id,
            healthStore.authorizationStatus(for: .workoutType()) == .notDetermined ||
             healthStore.authorizationStatus(for: HKQuantityType(.activeEnergyBurned)) == .notDetermined ||
-            locationManager.authorizationStatus == .notDetermined {
+            (lease.running && locationManager.authorizationStatus == .notDetermined) {
             permissionRequestID = lease.id
             Task { [weak self] in
                 guard let self, self.assistingPhone, self.lastLease?.id == lease.id else { return }
@@ -378,49 +486,69 @@ final class WatchWorkoutManager: NSObject {
                 if self.assistingPhone, self.lastLease?.id == lease.id { self.requestLeaseIfLaunched() }
             }
         }
-        if assistSession == nil, requested, workoutWriteMode != .localOnly,
-           HKHealthStore.isHealthDataAvailable(),
-           healthStore.authorizationStatus(for: .workoutType()) == .sharingAuthorized,
-           let workout = try? HKWorkoutSession(healthStore: healthStore, configuration: launchConfig ?? config) {
-            let now = Date()
-            let collector = workout.associatedWorkoutBuilder()
-            let source = HKLiveWorkoutDataSource(healthStore: healthStore, workoutConfiguration: launchConfig ?? config)
-            source.enableCollection(for: HKQuantityType(.heartRate), predicate: nil)
-            source.enableCollection(for: HKQuantityType(.activeEnergyBurned), predicate: nil)
-            collector.dataSource = source
-            collector.delegate = self
-            assistBuilder = collector
-            UserDefaults.standard.set(now, forKey: Self.assistMarker)
-            assistSession = workout
-            workout.delegate = self
-            workout.startActivity(with: now)
-            Task { [weak self] in
-                guard self?.assistBuilder === collector else { return }
-                do { try await collector.beginCollection(at: now) }
-                catch {
-                    guard self?.assistBuilder === collector else { return }
-                    self?.stopAssistSensors()
-                    self?.showToast("未能采集健康数据，请检查手表授权")
-                }
-            }
+        if requestedWorkout {
+            startAssistWorkoutSessionIfNeeded(config: launchConfig ?? config)
+        } else if assistSession != nil {
+            stopAssistSensors()
         }
         launchConfig = nil
         launchDate = nil
-        if assistSince == nil, locationManager.authorizationStatus == .authorizedAlways ||
-            locationManager.authorizationStatus == .authorizedWhenInUse {
-            assistSince = .now
-            assistSampler = SportRoute()
-            locationManager.distanceFilter = kCLDistanceFilterNone
-            locationManager.allowsBackgroundLocationUpdates = true
-            locationManager.startUpdatingLocation()
+        if lease.running {
+            if assistSince == nil, locationManager.authorizationStatus == .authorizedAlways ||
+                locationManager.authorizationStatus == .authorizedWhenInUse {
+                assistSince = .now
+                assistSampler = SportRoute()
+                locationManager.distanceFilter = kCLDistanceFilterNone
+                locationManager.allowsBackgroundLocationUpdates = true
+                locationManager.startUpdatingLocation()
+            }
+        } else if assistSince != nil {
+            assistSince = nil
+            assistFixes = []
+            locationManager.stopUpdatingLocation()
+            locationManager.allowsBackgroundLocationUpdates = false
+            locationManager.distanceFilter = 4
         }
-        var batch = SportFixBatch(id: lease.id, family: Self.family, points: assistFixes)
-        if requested, lease.heartMode != nil, workoutWriteMode != .localOnly {
+        let batch = makeAssistBatch(for: lease, includeHealth: requestedWorkout && lease.heartMode != nil && workoutWriteMode != .localOnly)
+        if WCSession.default.isReachable, let data = try? JSONEncoder().encode(batch) {
+            WCSession.default.sendMessage(["sportBatch": data], replyHandler: nil, errorHandler: nil)
+            lastProactiveBatchSent = .now
+        }
+    }
+
+    private func makeAssistBatch(for lease: SportLease, includeHealth: Bool) -> SportFixBatch {
+        var batch = SportFixBatch(id: lease.id, family: Self.family, points: lease.running ? assistFixes : [])
+        if includeHealth {
             batch.pulse = assistPulse
             batch.energy = assistEnergy
+            var chunks = assistEnergyChunks
+            if let current = assistEnergy {
+                let tailStart = lastAssistEnergyEnd ?? current.start
+                let tailDelta = current.kilocalories - lastAssistEnergyTotal
+                if tailDelta > 0, current.through > tailStart {
+                    chunks.append(WatchEnergy(start: tailStart, through: current.through, kilocalories: tailDelta))
+                }
+            }
+            if !chunks.isEmpty {
+                batch.energyChunks = chunks
+            }
+            if let avg = assistBuilder?.statistics(for: HKQuantityType(.heartRate))?.averageQuantity()?
+                .doubleValue(for: HKUnit.count().unitDivided(by: .minute())), (20...300).contains(avg) {
+                batch.sessionAverageHeartRate = avg
+            }
             batch.needsWorkoutAuthorization = healthStore.authorizationStatus(for: .workoutType()) != .sharingAuthorized
         }
-        if WCSession.default.isReachable, let data = try? JSONEncoder().encode(batch) {
+        return batch
+    }
+
+    private func pushProactiveAssistBatchIfNeeded() {
+        guard assistingPhone, !isPaused, let lease = lastLease,
+              WCSession.isSupported(), WCSession.default.isReachable,
+              Date.now.timeIntervalSince(lastProactiveBatchSent) >= 5 else { return }
+        let includeHealth = lease.heartMode != nil && lease.heartMode != .localOnly && workoutWriteMode != .localOnly
+        let batch = makeAssistBatch(for: lease, includeHealth: includeHealth)
+        if let data = try? JSONEncoder().encode(batch) {
+            lastProactiveBatchSent = .now
             WCSession.default.sendMessage(["sportBatch": data], replyHandler: nil, errorHandler: nil)
         }
     }
@@ -428,7 +556,7 @@ final class WatchWorkoutManager: NSObject {
     private func collectForPhone(_ locations: [CLLocation]) {
         guard !isPaused, assistSince != nil else { return }
         guard let lease = lastLease, let since = assistSince,
-              abs(lease.issued.timeIntervalSinceNow) < 20 else {
+              abs(lease.issued.timeIntervalSinceNow) < 30 else {
             stopPhoneAssistance()
             return
         }
@@ -1430,10 +1558,20 @@ extension WatchWorkoutManager: HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDel
         if collectedTypes.contains(energyType), let start = workoutBuilder.startDate,
            let stats = workoutBuilder.statistics(for: energyType),
            let kcal = stats.sumQuantity()?.doubleValue(for: .kilocalorie()), kcal > 0 {
-            let sample = WatchEnergy(start: start, through: min(stats.endDate, .now), kilocalories: kcal)
+            let through = min(stats.endDate, .now)
+            let sample = WatchEnergy(start: start, through: through, kilocalories: kcal)
             Task { @MainActor in
-                guard self.assistBuilder === workoutBuilder, self.assistingPhone, !self.isPaused else { return }
+                guard self.assistBuilder === workoutBuilder, (self.assistingPhone || self.awaitingPhoneLease), !self.isPaused else { return }
                 self.assistEnergy = sample
+                let chunkStart = self.lastAssistEnergyEnd ?? start
+                let delta = kcal - self.lastAssistEnergyTotal
+                if delta > 0, through > chunkStart,
+                   (through.timeIntervalSince(chunkStart) >= 15 || delta >= 1.0) {
+                    self.assistEnergyChunks.append(WatchEnergy(start: chunkStart, through: through, kilocalories: delta))
+                    self.lastAssistEnergyEnd = through
+                    self.lastAssistEnergyTotal = kcal
+                }
+                self.pushProactiveAssistBatchIfNeeded()
             }
         }
         let hrType = HKQuantityType(.heartRate)
@@ -1442,8 +1580,9 @@ extension WatchWorkoutManager: HKWorkoutSessionDelegate, HKLiveWorkoutBuilderDel
            let bpm = stats.mostRecentQuantity()?.doubleValue(for: HKUnit.count().unitDivided(by: .minute())) {
             let date = stats.mostRecentQuantityDateInterval()?.start
             Task { @MainActor in
-                if self.assistBuilder === workoutBuilder, self.assistingPhone, !self.isPaused, let date {
+                if self.assistBuilder === workoutBuilder, (self.assistingPhone || self.awaitingPhoneLease), !self.isPaused, let date {
                     self.assistPulse = WatchPulse(time: date, bpm: bpm)
+                    self.pushProactiveAssistBatchIfNeeded()
                 } else if self.builder !== workoutBuilder { return }
                 self.heartRateBPM = bpm
             }
@@ -1473,6 +1612,7 @@ extension WatchWorkoutManager: WCSessionDelegate {
         let remoteDevice = ctx["collarDevice"] as? String
         let remoteDog = ctx["collarDog"] as? String
         let remoteGrant = ctx["collarGrant"] as? Data
+        let activePhoneLease = ctx["activePhoneLease"] as? Data
 
         Task { @MainActor in
             self.isPhoneReachable = reachable
@@ -1496,6 +1636,10 @@ extension WatchWorkoutManager: WCSessionDelegate {
                     customSocialJSON: customSocialJSON,
                     phoneSnapshotData: phoneSnap
                 )
+                if let activePhoneLease,
+                   let lease = try? JSONDecoder().decode(SportLease.self, from: activePhoneLease) {
+                    self.handleLease(lease, fromBackgroundContext: true)
+                }
             }
             self.flushPendingTransfers()
         }
@@ -1556,6 +1700,7 @@ extension WatchWorkoutManager: WCSessionDelegate {
         let remoteDevice = applicationContext["collarDevice"] as? String
         let remoteDog = applicationContext["collarDog"] as? String
         let remoteGrant = applicationContext["collarGrant"] as? Data
+        let activePhoneLease = applicationContext["activePhoneLease"] as? Data
 
         Task { @MainActor in
             if remoteDevice != nil { self.collar.configure(device: remoteDevice, dog: remoteDog, grant: remoteGrant) }
@@ -1573,7 +1718,33 @@ extension WatchWorkoutManager: WCSessionDelegate {
                 customSocialJSON: customSocialJSON,
                 phoneSnapshotData: phoneSnap
             )
+            if let activePhoneLease,
+               let lease = try? JSONDecoder().decode(SportLease.self, from: activePhoneLease) {
+                self.handleLease(lease, fromBackgroundContext: true)
+            }
         }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any], replyHandler: @escaping ([String: Any]) -> Void) {
+        if let flushWalkID = message["sportFlush"] as? String {
+            Task { @MainActor in
+                guard let lease = self.lastLease, lease.id.uuidString == flushWalkID,
+                      self.assistingPhone || self.awaitingPhoneLease else {
+                    replyHandler([:])
+                    return
+                }
+                let includeHealth = lease.heartMode != nil && lease.heartMode != .localOnly && self.workoutWriteMode != .localOnly
+                let batch = self.makeAssistBatch(for: lease, includeHealth: includeHealth)
+                if let data = try? JSONEncoder().encode(batch) {
+                    replyHandler(["sportBatch": data])
+                } else {
+                    replyHandler([:])
+                }
+            }
+            return
+        }
+        self.session(session, didReceiveMessage: message)
+        replyHandler([:])
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {

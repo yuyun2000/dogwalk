@@ -399,6 +399,7 @@ final class WalkSessionManager: NSObject {
         pauseStartDate = endDate
         activeElapsedSeconds = finalSeconds
         saveCheckpoint(finishRequested: true, note: note)
+        await flushWatchMetricsBeforeFinish(walkID: walkID)
         await meter.finish(at: endDate)
         let fusion = phoneRoute(start: startDate)
         let thinnedPoints = fusion.points
@@ -413,7 +414,7 @@ final class WalkSessionManager: NSObject {
         let finalDistance = activeDistanceMeters
         let eventsSnapshot = activeEvents
         let dogsSnapshot = activeDogIDs
-        let hrSnapshot = activeAverageHeartRate
+        let hrSnapshot = watchSessionAverageHeartRate ?? activeAverageHeartRate
         let energySnapshot = watchEnergy.increments
         let pausesSnapshot = pauseIntervals
 
@@ -490,12 +491,11 @@ final class WalkSessionManager: NSObject {
                     LocalHealthBoundary.link(for: walkID, in: linkContext)?.energyIncomplete = !complete
                     PersistenceHelper.save(linkContext)
                 }
-                if hrSnapshot == nil {
-                    let local = ModelContext(container)
-                    local.autosaveEnabled = false
-                    if let saved = try? local.fetch(FetchDescriptor<WalkEntity>()).first(where: { $0.id == walkID }) {
-                        _ = await HealthKitManager.shared.recoverWatchPulse(for: saved, in: local)
-                    }
+                // Always reconcile with HealthKit after saving so HR aligns with Apple Fitness.
+                let local = ModelContext(container)
+                local.autosaveEnabled = false
+                if let saved = try? local.fetch(FetchDescriptor<WalkEntity>()).first(where: { $0.id == walkID }) {
+                    _ = await HealthKitManager.shared.recoverWatchPulse(for: saved, in: local)
                 }
             }
         }
@@ -1189,6 +1189,7 @@ final class WalkSessionManager: NSObject {
         stepCount = nil
         estimatedDistance = false
         watchPulse = WalkPulseAverage()
+        watchSessionAverageHeartRate = nil
         watchEnergy = WalkEnergy()
         watchBuffer = []
         triedWatchGPS = false
@@ -1390,6 +1391,7 @@ final class WalkSessionManager: NSObject {
     // queue a start command or allow a late reply to start a second workout.
     private(set) var watchFamily = WatchFamily.unknown
     private var watchPulse = WalkPulseAverage()
+    private var watchSessionAverageHeartRate: Double?
     private var watchBuffer: [RoutePoint] = []
     private var watchSegment: SportLease?
     private var bufferFamily = WatchFamily.unknown
@@ -1398,15 +1400,22 @@ final class WalkSessionManager: NSObject {
     private var triedWatchGPS = false
     private var watchNeedsPermission = false
     private var launchError = false
+    private var watchLocked = false
+    private var activeLeaseContextData: Data?
 
     var watchAssistanceNotice: String? {
-        guard activeSource == .phone, sportRecording, !isPaused, isWatchPaired else { return nil }
-        if !isWatchAppInstalled { return "Apple Watch 未安装带狗去" }
+        guard activeSource == .phone, !isPaused, isWatchPaired else { return nil }
+        if !isWatchAppInstalled { return sportRecording ? "Apple Watch 未安装带狗去" : nil }
         if watchNeedsPermission { return "请在 Apple Watch 上允许体能训练" }
-        if let reply = launchAttempts.lastReply, -reply.timeIntervalSinceNow <= 20 {
+        if let reply = launchAttempts.lastReply, -reply.timeIntervalSinceNow <= 25 {
+            guard sportRecording else { return nil }
             if watchSegment?.heartMode == .localOnly { return "Apple Watch 已联动 · 健康写入已关闭" }
             return activeAverageHeartRate == nil ? "Apple Watch 已响应 · 等待心率" : nil
         }
+        if watchLocked {
+            return "Apple Watch 已锁屏，解锁后将自动联动。手机仍在记录。"
+        }
+        guard sportRecording else { return nil }
         if launchError || activeElapsedSeconds >= 20 {
             return "Apple Watch 暂未响应，请在手表打开带狗去。手机仍在记录。"
         }
@@ -1414,14 +1423,63 @@ final class WalkSessionManager: NSObject {
     }
     private var lastLeaseSent = Date.distantPast
 
+    private func buildWatchLease(segment: SportLease, ended: Bool = false,
+                                 acknowledgement: UUID? = nil, feedback: String? = nil) -> SportLease {
+        var lease = SportLease(id: segment.id, start: segment.start, running: segment.running && sportRecording)
+        var state = MirrorWalkLivePayload(
+            kind: .watchState, walkID: segment.id, state: ended ? "ended" : (isPaused ? "paused" : "recording"),
+            elapsedSeconds: activeElapsedSeconds, distanceMeters: activeDistanceMeters,
+            dogID: activeDogIDs.first, dogName: activeDogName, puppyCapMinutes: activePuppyCapMinutes,
+            events: activeEvents.map(\.forCompanion))
+        state.stepCount = stepCount
+        state.estimatedDistance = estimatedDistance
+        state.sportRecording = sportRecording
+        lease.heartMode = segment.heartMode
+        lease.phoneState = state
+        lease.acknowledgement = acknowledgement
+        lease.feedback = feedback
+        return lease
+    }
+
     private func setWatchAssistance(_ running: Bool, ended: Bool = false) {
         guard activeSource == .phone, let id = activeWalkID, let start = activeStartDate else { return }
         watchSegment = SportLease(id: id, start: start, running: running)
         watchSegment?.heartMode = AppSettingsStore.shared.hkWriteMode
         launchAttempts = WatchLaunchAttempts()
         launchError = false
+        watchLocked = false
         watchNeedsPermission = false
+        if let segment = watchSegment,
+           let data = try? JSONEncoder().encode(buildWatchLease(segment: segment, ended: ended)) {
+            activeLeaseContextData = data
+            // Publish the transition into applicationContext BEFORE waking the watch so
+            // a background-launched Watch App can read it even while WCSession.isReachable is false.
+            syncDogsCatalogToWatch()
+        }
         sendWatchLease(force: true, ended: ended)
+    }
+
+    private func triggerWatchWakeIfNeeded(for segment: SportLease, reachable: Bool) {
+        guard AppSettingsStore.shared.hkWriteMode != .localOnly,
+              launchAttempts.shouldWake(for: segment, reachable: reachable) else { return }
+        if sportRecording { triedWatchGPS = true }
+        Task { [weak self] in
+            guard let self, self.watchSegment?.issued == segment.issued, !self.isPaused else { return }
+            let outcome = await HealthKitManager.shared.wakeWatch(mode: AppSettingsStore.shared.hkWriteMode)
+            guard self.watchSegment?.issued == segment.issued else { return }
+            switch outcome {
+            case .launched:
+                self.watchLocked = false
+                self.launchError = false
+                if WCSession.default.isReachable { self.sendWatchLease(force: true) }
+            case .locked:
+                self.watchLocked = true
+                self.launchError = false
+            case .unavailable, .failed:
+                self.watchLocked = false
+                self.launchError = true
+            }
+        }
     }
 
     private func sendWatchLease(force: Bool = false, ended: Bool = false,
@@ -1431,35 +1489,25 @@ final class WalkSessionManager: NSObject {
               isWatchPaired, isWatchAppInstalled else { return }
         if !force && Date.now.timeIntervalSince(lastLeaseSent) < 5 { return }
         lastLeaseSent = .now
-        if WCSession.default.isReachable {
+        let reachable = WCSession.default.isReachable
+        let lease = buildWatchLease(segment: segment, ended: ended, acknowledgement: acknowledgement, feedback: feedback)
+        if reachable {
             if sportRecording && segment.running && !ended { triedWatchGPS = true }
-            var lease = SportLease(id: segment.id, start: segment.start, running: segment.running && sportRecording)
-            var state = MirrorWalkLivePayload(
-                kind: .watchState, walkID: segment.id, state: ended ? "ended" : (isPaused ? "paused" : "recording"),
-                elapsedSeconds: activeElapsedSeconds, distanceMeters: activeDistanceMeters,
-                dogID: activeDogIDs.first, dogName: activeDogName, puppyCapMinutes: activePuppyCapMinutes,
-                events: activeEvents.map(\.forCompanion))
-            state.stepCount = stepCount
-            state.estimatedDistance = estimatedDistance
-            state.sportRecording = sportRecording
-            lease.heartMode = segment.heartMode
-            lease.phoneState = state
-            lease.acknowledgement = acknowledgement
-            lease.feedback = feedback
             if let data = try? JSONEncoder().encode(lease) {
-                WCSession.default.sendMessage(["sportLease": data], replyHandler: nil, errorHandler: nil)
+                let segIssued = segment.issued
+                WCSession.default.sendMessage(["sportLease": data], replyHandler: nil) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, !ended, !self.isPaused,
+                              let current = self.watchSegment, current.issued == segIssued else { return }
+                        // Delivery failed despite cached isReachable=true: immediately wake Watch via HealthKit.
+                        self.launchAttempts.resetCooldownForRecovery()
+                        self.triggerWatchWakeIfNeeded(for: current, reachable: false)
+                    }
+                }
             }
         }
-        if sportRecording, !ended, AppSettingsStore.shared.hkWriteMode != .localOnly,
-           launchAttempts.shouldWake(for: segment, reachable: WCSession.default.isReachable) {
-            triedWatchGPS = true
-            Task { [weak self] in
-                guard let self, self.watchSegment?.issued == segment.issued, !self.isPaused else { return }
-                let ok = await HealthKitManager.shared.wakeWatchForSport(mode: AppSettingsStore.shared.hkWriteMode)
-                guard self.watchSegment?.issued == segment.issued else { return }
-                self.launchError = !ok
-                if ok && WCSession.default.isReachable { self.sendWatchLease(force: true) }
-            }
+        if !ended {
+            triggerWatchWakeIfNeeded(for: segment, reachable: reachable)
         }
     }
 
@@ -1486,18 +1534,69 @@ final class WalkSessionManager: NSObject {
         sendWatchLease(force: true, acknowledgement: action.id, feedback: feedback)
     }
 
+    private func flushWatchMetricsBeforeFinish(walkID: UUID) async {
+        guard activeSource == .phone, AppSettingsStore.shared.hkWriteMode != .localOnly,
+              let segment = watchSegment, segment.id == walkID,
+              WCSession.isSupported(), WCSession.default.activationState == .activated,
+              WCSession.default.isReachable else { return }
+        let replyData: Data? = await withCheckedContinuation { continuation in
+            let lock = NSLock()
+            var resumed = false
+            @Sendable func finish(_ data: Data?) {
+                lock.lock()
+                let shouldResume = !resumed
+                resumed = true
+                lock.unlock()
+                if shouldResume { continuation.resume(returning: data) }
+            }
+            Task {
+                try? await Task.sleep(for: .milliseconds(1500))
+                finish(nil)
+            }
+            WCSession.default.sendMessage(["sportFlush": walkID.uuidString], replyHandler: { reply in
+                finish(reply["sportBatch"] as? Data)
+            }, errorHandler: { _ in
+                finish(nil)
+            })
+        }
+        guard let replyData, let batch = try? JSONDecoder().decode(SportFixBatch.self, from: replyData) else { return }
+        // Ingest final flushed batch even though finishWalk already set isPaused=true.
+        ingestWatchBatch(batch, segment: segment, allowPausedFlush: true)
+    }
+
     private func receiveWatchBatch(_ batch: SportFixBatch) {
-        guard isRecording, !isPaused, activeSource == .phone, sportRecording,
+        guard isRecording, !isPaused, activeSource == .phone,
               let segment = watchSegment, segment.id == activeWalkID, batch.id == segment.id else { return }
+        ingestWatchBatch(batch, segment: segment, allowPausedFlush: false)
+    }
+
+    private func ingestWatchBatch(_ batch: SportFixBatch, segment: SportLease, allowPausedFlush: Bool) {
+        guard batch.id == segment.id else { return }
         launchAttempts.received()
+        watchLocked = false
+        launchError = false
         watchNeedsPermission = batch.needsWorkoutAuthorization == true
         watchFamily = batch.family
-        bufferFamily = batch.family
-        batch.append(to: &watchBuffer, lease: segment)
+        if sportRecording {
+            bufferFamily = batch.family
+            batch.append(to: &watchBuffer, lease: segment)
+        }
         if AppSettingsStore.shared.hkWriteMode != .localOnly {
-            watchPulse.ingest(batch, lease: segment)
-            watchEnergy.ingest(batch, lease: segment)
-            activeAverageHeartRate = watchPulse.mean
+            var activeSegment = segment
+            if allowPausedFlush {
+                // Preserve segment.issued while allowing the final pre-stop flush to ingest.
+                var flushed = SportLease(id: segment.id, start: segment.start, issued: segment.issued, running: true)
+                flushed.heartMode = segment.heartMode
+                activeSegment = flushed
+            }
+            watchPulse.ingest(batch, lease: activeSegment)
+            watchEnergy.ingest(batch, lease: activeSegment)
+            if let sessionAvg = batch.sessionAverageHeartRate, (20...300).contains(sessionAvg) {
+                watchSessionAverageHeartRate = sessionAvg
+                activeAverageHeartRate = sessionAvg
+            } else if let mean = watchPulse.mean {
+                activeAverageHeartRate = mean
+            }
         }
     }
 
@@ -1802,6 +1901,9 @@ final class WalkSessionManager: NSObject {
         if let snapData = try? encoder.encode(snap) {
             ctx["phoneSnapshotJSON"] = snapData
         }
+        if let activeLeaseContextData {
+            ctx["activePhoneLease"] = activeLeaseContextData
+        }
 
         do {
             try WCSession.default.updateApplicationContext(ctx)
@@ -2088,7 +2190,13 @@ extension WalkSessionManager: WCSessionDelegate {
         let reachable = session.isReachable
         Task { @MainActor in
             self.isWatchReachable = reachable
-            if reachable { self.sendWatchLease(force: true) }
+            if reachable {
+                if self.watchLocked {
+                    self.watchLocked = false
+                    self.launchAttempts.resetCooldownForRecovery()
+                }
+                self.sendWatchLease(force: true)
+            }
         }
     }
 

@@ -164,6 +164,7 @@ final class CollarBLEManager: NSObject {
     private var activePullRetries = 0
     private var totalSessionsInCurrentSync = 0
     private var completedSessionsInCurrentSync = 0
+    private var lastIgnoredSyncMessage: String?
     private var manualSyncRequested = false
     private var awaitingAckSessionID: UInt32?
 
@@ -878,6 +879,7 @@ final class CollarBLEManager: NSObject {
                     totalSessionsInCurrentSync = wanted.count
                     completedSessionsInCurrentSync = 0
                     lastSyncedSessionCount = 0
+                    lastIgnoredSyncMessage = nil
                     pullNextQueuedSession()
                 } else {
                     finishSyncCycle(message: unsynced.isEmpty ? "项圈已同步，暂无离线轨迹" : "发现 \(unsynced.count) 条未同步离线轨迹")
@@ -904,7 +906,17 @@ final class CollarBLEManager: NSObject {
         guard !syncQueue.isEmpty else {
             if needsList { requestList(); return }
             let count = lastSyncedSessionCount
-            finishSyncCycle(message: unsyncedSessions.isEmpty ? "已完成同步 \(count) 条项圈轨迹" : "仍有轨迹待同步")
+            let message: String
+            if unsyncedSessions.isEmpty {
+                if count == 0, let ignored = lastIgnoredSyncMessage {
+                    message = ignored
+                } else {
+                    message = "已完成同步 \(count) 条项圈轨迹"
+                }
+            } else {
+                message = "仍有轨迹待同步"
+            }
+            finishSyncCycle(message: message)
             return
         }
 
@@ -964,6 +976,8 @@ final class CollarBLEManager: NSObject {
                     return
                 case .saved: lastSyncedSessionCount += 1
                 case .alreadyPersisted: break
+                case .ignored(let reason):
+                    lastIgnoredSyncMessage = reason
                 }
             }
             activePullSessionID = nil
@@ -1036,7 +1050,7 @@ final class CollarBLEManager: NSObject {
 
     // MARK: - SwiftData Fusion & Persistence
 
-    enum PersistenceResult { case saved, alreadyPersisted, failed }
+    enum PersistenceResult { case saved, alreadyPersisted, ignored(String), failed }
 
     func persistCollarSession(_ payload: CollarSessionPayload) -> PersistenceResult {
         let base = modelContext ?? DogWalkModelContainer.shared.mainContext
@@ -1085,6 +1099,19 @@ final class CollarBLEManager: NSObject {
             guard let targetWalk = existingWalks.first(where: { $0.id == targetWalkID }) else { return .failed }
             if targetWalk.collarSessionIDValue == payload.sessionId { return .alreadyPersisted }
             guard targetWalk.collarSessionIDValue == nil else { return .failed }
+            if CollarRoute.isLeftBehind(payload: payload, owner: targetWalk.routePoints,
+                                        ownerStart: targetWalk.startDate, ownerDistance: targetWalk.distanceMeters) {
+                if targetWalk.hasDogRoute || targetWalk.dogDistanceMeters != nil || targetWalk.dogActivity != nil {
+                    targetWalk.clearCollarData()
+                    guard PersistenceHelper.save(context, source: "CollarBLEManager.ignoreLeftBehindLive") else {
+                        return .failed
+                    }
+                    WalkSessionManager.shared.afterDataChanged(context: context)
+                }
+                let notice = "检测到项圈本次未带出门（留在原地静止），已忽略该项圈数据并保留主人散步。"
+                WalkSessionManager.shared.statusBanner = notice
+                return .ignored(notice)
+            }
             let dogPoints = route(targetWalk)
             targetWalk.updateDogRoute(dogPoints)
             targetWalk.dogDistanceMeters = fusedDist
@@ -1125,6 +1152,19 @@ final class CollarBLEManager: NSObject {
 
         case .attachToExisting(let walkID):
             guard let targetWalk = existingWalks.first(where: { $0.id == walkID }) else { return .failed }
+            if CollarRoute.isLeftBehind(payload: payload, owner: targetWalk.routePoints,
+                                        ownerStart: targetWalk.startDate, ownerDistance: targetWalk.distanceMeters) {
+                if targetWalk.hasDogRoute || targetWalk.dogDistanceMeters != nil || targetWalk.dogActivity != nil {
+                    targetWalk.clearCollarData()
+                    guard PersistenceHelper.save(context, source: "CollarBLEManager.ignoreLeftBehindAttach") else {
+                        return .failed
+                    }
+                    WalkSessionManager.shared.afterDataChanged(context: context)
+                }
+                let notice = "检测到项圈本次未带出门（留在原地静止），已忽略该项圈数据并保留主人散步。"
+                WalkSessionManager.shared.statusBanner = notice
+                return .ignored(notice)
+            }
             let dogPoints = route(targetWalk)
             targetWalk.updateDogRoute(dogPoints)
             targetWalk.dogDistanceMeters = fusedDist
@@ -1139,6 +1179,11 @@ final class CollarBLEManager: NSObject {
             return ok ? .saved : .failed
 
         case .createStandaloneWalk:
+            if CollarRoute.isStationaryStandalone(payload: payload) {
+                let notice = "检测到项圈在原地静止空录，已忽略并清理该缓存会话。"
+                WalkSessionManager.shared.statusBanner = notice
+                return .ignored(notice)
+            }
             let dogPoints = route(nil)
             let walkers = try context.fetch(FetchDescriptor<WalkerEntity>())
             let defaultWalker = walkers.first(where: \.isMe) ?? walkers.first

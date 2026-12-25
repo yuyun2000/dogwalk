@@ -307,6 +307,26 @@ final class WalkEntity {
         }
     }
 
+    /// 移除本次记录误绑或异常归并的项圈轨迹与狗狗活动数据，完整保留主人路线与其他记录字段。
+    func clearCollarData() {
+        dogRouteData = nil
+        dogDistanceMeters = nil
+        dogActivityJSON = nil
+        collarSessionID = nil
+        if let bounds = GeoMath.bounds(for: routePoints) {
+            minLat = bounds.minLat
+            maxLat = bounds.maxLat
+            minLon = bounds.minLon
+            maxLon = bounds.maxLon
+        } else {
+            minLat = nil
+            maxLat = nil
+            minLon = nil
+            maxLon = nil
+        }
+        updatedAt = .now
+    }
+
     func appendInlinePhoto(_ jpegData: Data, assetID: String?) {
         if let assetID, !photoAssetIDs.contains(assetID) {
             photoAssetIDs.append(assetID)

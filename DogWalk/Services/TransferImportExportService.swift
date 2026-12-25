@@ -1485,6 +1485,7 @@ enum TransferImportExportService {
 
         if let entity = upgrade {
             let collarStart = entity.startDate
+            let collarDuration = entity.activeSeconds
             entity.startDate = walk.startDate
             entity.endDate = walk.endDate
             entity.activeSeconds = walk.activeSeconds
@@ -1495,14 +1496,25 @@ enum TransferImportExportService {
             // The Watch4 file arrived first, before there was an owner track to use.
             let aligned = CollarRoute.aligned(entity.dogRoutePoints, collarStart: collarStart,
                                               ownerStart: walk.startDate)
-            var metrics = entity.dogActivity
-            metrics?.collarOffsetSeconds = collarStart.timeIntervalSince(walk.startDate)
-            let leash = metrics?.leashMeters ?? UserDefaults.standard.double(forKey: "collar.leashMeters")
-            let corrected = CollarRoute.constrained(aligned, owner: walk.points, leash: leash)
-            metrics?.leashMeters = leash
-            metrics?.leashCorrections = corrected.adjusted
-            entity.updateDogRoute(corrected.points)
-            entity.dogActivity = metrics
+            if CollarRoute.isLeftBehind(
+                alignedDogPoints: aligned,
+                activity: entity.dogActivity,
+                dogDistanceMeters: entity.dogDistanceMeters ?? 0,
+                collarDurationSeconds: collarDuration,
+                owner: walk.points,
+                ownerDistance: walk.distanceMeters
+            ) {
+                entity.clearCollarData()
+            } else {
+                var metrics = entity.dogActivity
+                metrics?.collarOffsetSeconds = collarStart.timeIntervalSince(walk.startDate)
+                let leash = metrics?.leashMeters ?? UserDefaults.standard.double(forKey: "collar.leashMeters")
+                let corrected = CollarRoute.constrained(aligned, owner: walk.points, leash: leash)
+                metrics?.leashMeters = leash
+                metrics?.leashCorrections = corrected.adjusted
+                entity.updateDogRoute(corrected.points)
+                entity.dogActivity = metrics
+            }
             if entity.placeName == nil, entity.placeEdited != true {
                 entity.placeName = walk.placeName
                 entity.placeEdited = walk.placeEdited

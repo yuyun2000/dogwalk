@@ -44,6 +44,15 @@ struct WatchRootView: View {
                 }
             } else if manager.showingWalk {
                 activeSessionView
+            } else if manager.awaitingPhoneLease {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("正在同步手机遛狗…")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    Button("返回") { manager.cancelAwaitingPhoneLease() }
+                        .buttonStyle(.bordered)
+                }
             } else {
                 idleHomeView
             }

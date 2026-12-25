@@ -270,4 +270,69 @@ extension SportRouteTests {
         #expect(WalkHealthWindow.isWatch(product: nil, model: "Apple Watch"))
         #expect(!WalkHealthWindow.isWatch(product: "iPhone19,7", model: nil))
     }
+
+    @Test func backgroundContextLeaseAndLockedRecovery() {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        let id = UUID()
+        var active = SportLease(id: id, start: t, issued: t, running: false)
+        active.heartMode = .otherProtectVO2
+        active.phoneState = MirrorWalkLivePayload(kind: .watchState, walkID: id, state: "recording")
+        // Background applicationContext accepts up to 35s cold-launch lag, rejects stale cache.
+        #expect(active.supersedes(nil, now: t + 20, maxAge: 35))
+        #expect(!active.supersedes(nil, now: t + 45, maxAge: 35))
+
+        // Delayed "ended" lease delivered via applicationContext still terminates matching active walk.
+        var ended = SportLease(id: id, start: t, issued: t + 5, running: false)
+        ended.phoneState = MirrorWalkLivePayload(kind: .watchState, walkID: id, state: "ended")
+        #expect(ended.supersedes(active, now: t + 180, maxAge: 35))
+        #expect(!ended.supersedes(nil, now: t + 180, maxAge: 35))
+
+        // Recovery cooldown reset allows an immediate wake retry once Watch unlocks or delivery fails.
+        var attempts = WatchLaunchAttempts()
+        var wakeSeg = SportLease(id: id, start: t, issued: t, running: true)
+        wakeSeg.heartMode = .otherProtectVO2
+        func tryWake(_ offset: TimeInterval) -> Bool {
+            attempts.shouldWake(for: wakeSeg, reachable: false, now: t + offset)
+        }
+        #expect(tryWake(0))
+        #expect(!tryWake(5))
+        attempts.resetCooldownForRecovery()
+        #expect(tryWake(5))
+    }
+
+    @Test func watchEnergyChunksSurvivePocketDropoutAndClockSkew() throws {
+        let t = Date(timeIntervalSince1970: 1_800_000_000)
+        let id = UUID()
+        var lease = SportLease(id: id, start: t, issued: t, running: true)
+        lease.heartMode = .otherProtectVO2
+        // Watch clock is 1.2s behind iPhone clock, and iPhone missed live packets for 20 minutes
+        // until Watch flushed all 20 fine-grained 60s chunks right before finish.
+        let chunks = (0..<20).map { i in
+            WatchEnergy(start: t - 1.2 + Double(i * 60), through: t - 1.2 + Double((i + 1) * 60), kilocalories: 4.5)
+        }
+        var batch = SportFixBatch(id: id, family: .ultra4, points: [])
+        batch.energyChunks = chunks
+        batch.sessionAverageHeartRate = 113.4
+        let decoded = try JSONDecoder().decode(SportFixBatch.self, from: JSONEncoder().encode(batch))
+        #expect(decoded.energyChunks?.count == 20)
+        #expect(decoded.sessionAverageHeartRate == 113.4)
+
+        var energy = WalkEnergy()
+        energy.ingest(decoded, lease: lease, now: t + 1200)
+        // Re-ingesting the same full chunk list must deduplicate completely.
+        energy.ingest(decoded, lease: lease, now: t + 1201)
+        #expect(energy.increments.count == 20)
+        #expect(abs(energy.increments.reduce(0) { $0 + $1.kilocalories } - 90.0) < 0.001)
+
+        // Even if Apple Health already synced the first 2 minutes passively (10 kcal),
+        // the remaining 18 fine-grained chunks are preserved without proration or loss.
+        let normalized = energy.increments.map { seg in
+            WatchEnergy(start: max(t, seg.start), through: min(t + 1200, seg.through), kilocalories: seg.kilocalories)
+        }
+        let window = WalkHealthWindow(start: t, end: t + 1200, pauses: [])
+        let existing = [DateInterval(start: t, end: t + 118)]
+        let coverage = WalkEnergy.uncovered(normalized, existing: existing, window: window)
+        #expect(coverage.additions.count == 18)
+        #expect(abs(coverage.additions.reduce(0) { $0 + $1.kilocalories } - 81.0) < 0.001)
+    }
 }
